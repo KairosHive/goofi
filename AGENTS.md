@@ -178,9 +178,11 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Rust node, a Python subprocess) is called over an exchange: shared-memory mailboxes and a
   loopback doorbell. An array crosses through a `goofi_core::Carrier`, and `Pool::place` is the
   one decision of how: a short one in the message, a long one as its place in a segment of the
-  sender's `Pool`. A process reuses a segment nobody holds and lets an idle one go. The session's
-  process holds what it reads; a child holds nothing, and its input is its own to write. To a
-  Rust node of the same process the carrier is `Local`: a frame of any kind crosses as itself.
+  sender's `Pool`. A process reuses a segment nobody holds and lets an idle one go. Every process
+  reads a frame where it lies; the session's process holds what it reads, and what a child reads
+  for as long as the child keeps it. A frame's array is read-only: a node copies an input to
+  write it. To a Rust node of the same process the carrier is `Local`: a frame of any kind
+  crosses as itself.
 - `goofi_supervisor::timing` is the one time module: the patch clock (`Time`), and every way
   anything waits, paces or measures (`Event`, `Deadline`, `Pace`, `Grid`, `RateMeter`,
   `sleep_until`, `wait_readable`). Nothing else sleeps in a loop, sets a socket timeout, rounds a

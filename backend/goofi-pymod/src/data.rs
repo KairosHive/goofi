@@ -1,6 +1,5 @@
 //! `goofi.Data` — the Python view of `goofi_core::Data`.
 
-use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use pyo3::prelude::*;
@@ -51,8 +50,9 @@ impl Data {
         Ok(out)
     }
 
-    /// The array as a numpy `<f4` array of the stored shape, over the frame's own samples; a
-    /// texture frame as its `Texture`.
+    /// The array as a numpy `<f4` array of the stored shape, over the frame's own samples, which
+    /// numpy reads and does not write: a node copies an input to write it. A texture frame as
+    /// its `Texture`.
     #[getter]
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self.inner.value() {
@@ -62,20 +62,15 @@ impl Data {
         }
     }
 
-    /// Where numpy reads the samples, in place. An input of a call is the node's own to write: a
-    /// write never reaches the frame it was sent from. Any other frame is read-only.
+    /// Where numpy reads the samples, in place and read-only: a frame is shared with its other
+    /// readers, and an input may lie in memory this process cannot write.
     #[getter(__array_interface__)]
     fn array_interface<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let store = self.inner.as_array().map_err(pyo3::exceptions::PyAttributeError::new_err)?;
-        let (memory, at) = store.memory();
-        let (ptr, read_only) = match (&**memory as &dyn Any).downcast_ref::<goofi_transport::Loan>() {
-            Some(loan) => (loan.writable() as usize + at.start, false),
-            None => (store.as_bytes().as_ptr() as usize, true),
-        };
         let interface = PyDict::new(py);
         interface.set_item("shape", pyo3::types::PyTuple::new(py, store.shape())?)?;
         interface.set_item("typestr", "<f4")?;
-        interface.set_item("data", (ptr, read_only))?;
+        interface.set_item("data", (store.as_bytes().as_ptr() as usize, true))?;
         interface.set_item("version", 3)?;
         Ok(interface)
     }

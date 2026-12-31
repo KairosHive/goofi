@@ -237,10 +237,9 @@ These are work in the goofi repository, needed by goofi-data and built with it.
 - The subprocess tiers as independent nodes: what of the node thread moves into the child, the
   control connection, and the management of the processes. Run the children, python, nodes and
   recording situations on Windows and macOS after it; the shared-memory section and the wait
-  compile on Windows but have not run there. On macOS a child copies a long frame out
-  (`pool::VIEW_MIN`): a view of its own there needs `mach_vm_remap` with `copy`, not `mmap`.
-  A killed child's segments that it never sent stay until the session ends where its serials
-  have a gap (`Pool::forget`), and on macOS until the machine restarts.
+  compile on Windows but have not run there. A killed child's segments that it never sent stay
+  until the session ends where its serials have a gap (`Pool::forget`), and on macOS until the
+  machine restarts.
 - The recorder as a standalone crate on the transport: the communication interface (root folder,
   session, stream registration), the thread form and the process form, the cause of the dropped
   frames found and fixed, video without ffmpeg, and the tags, annotations and metadata store.

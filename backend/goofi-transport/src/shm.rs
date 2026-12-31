@@ -23,8 +23,7 @@ pub(crate) fn name(session: &str, rest: &str) -> String {
 pub(crate) struct Segment {
     ptr: NonNull<u8>,
     len: usize,
-    /// The name an owner unlinks, and a private view is mapped from; a Windows section goes
-    /// with its last handle, unnamed.
+    /// The name an owner unlinks; a Windows section goes with its last handle, unnamed.
     #[cfg(unix)]
     name: String,
     /// Whether this value's drop unlinks the name: its maker's does, and the session's for a
@@ -40,25 +39,6 @@ pub(crate) struct Segment {
 unsafe impl Send for Segment {}
 unsafe impl Sync for Segment {}
 
-/// A view of a whole segment that is this process's own: a page is copied when it is first
-/// written, and what its segment holds later is not seen in a page that was.
-pub(crate) struct Private {
-    ptr: NonNull<u8>,
-    /// What an unmap names; a Windows view is unmapped by its address alone.
-    #[cfg(unix)]
-    len: usize,
-}
-
-// SAFETY: memory of this process alone; its user orders the writes.
-unsafe impl Send for Private {}
-unsafe impl Sync for Private {}
-
-impl Private {
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
-    }
-}
-
 impl Segment {
     pub(crate) fn len(&self) -> usize {
         self.len
@@ -71,7 +51,7 @@ impl Segment {
 
 #[cfg(unix)]
 mod imp {
-    use super::{Private, Segment};
+    use super::Segment;
     use std::ffi::CString;
     use std::ptr::NonNull;
 
@@ -79,22 +59,21 @@ mod imp {
         CString::new(name).map_err(|_| format!("a segment name with a NUL: {name:?}"))
     }
 
-    /// A read-write mapping of `fd`, `how` shared or private.
-    fn map(fd: libc::c_int, len: usize, how: libc::c_int) -> Result<NonNull<u8>, String> {
-        // SAFETY: a mapping of a descriptor sized to at least `len`.
-        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, how, fd, 0) };
+    /// `fd`, mapped shared, to read and with `write` to write, as a segment; the mapping needs
+    /// the descriptor no longer.
+    fn mapped(fd: libc::c_int, len: usize, name: &str, owner: bool, write: bool) -> Result<Segment, String> {
+        let access = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
+        // SAFETY: a mapping of a descriptor sized to at least `len`, which is closed after it.
+        let ptr = unsafe {
+            let ptr = libc::mmap(std::ptr::null_mut(), len, access, libc::MAP_SHARED, fd, 0);
+            libc::close(fd);
+            ptr
+        };
         if ptr == libc::MAP_FAILED {
-            return Err(format!("mmap: {}", std::io::Error::last_os_error()));
+            return Err(format!("mmap {name}: {}", std::io::Error::last_os_error()));
         }
-        NonNull::new(ptr as *mut u8).ok_or_else(|| "mmap answered null".to_string())
-    }
-
-    /// `fd`, mapped shared, as a segment; the mapping needs the descriptor no longer.
-    fn mapped(fd: libc::c_int, len: usize, name: &str, owner: bool) -> Result<Segment, String> {
-        let ptr = map(fd, len, libc::MAP_SHARED);
-        // SAFETY: closing what the caller opened.
-        unsafe { libc::close(fd) };
-        Ok(Segment { ptr: ptr?, len, name: name.to_string(), owner: owner.into() })
+        let ptr = NonNull::new(ptr as *mut u8).ok_or_else(|| "mmap answered null".to_string())?;
+        Ok(Segment { ptr, len, name: name.to_string(), owner: owner.into() })
     }
 
     impl Segment {
@@ -108,7 +87,7 @@ mod imp {
             }
             // SAFETY: a plain ftruncate on the descriptor just opened.
             let made = match unsafe { libc::ftruncate(fd, len as libc::off_t) } {
-                0 => mapped(fd, len, name, true),
+                0 => mapped(fd, len, name, true, true),
                 _ => {
                     let e = format!("ftruncate {name}: {}", std::io::Error::last_os_error());
                     // SAFETY: closing what this function opened.
@@ -122,11 +101,11 @@ mod imp {
             })
         }
 
-        /// Open `name`, made by another process, whole.
-        pub(crate) fn open(name: &str) -> Result<Segment, String> {
+        /// Open `name`, made by another process, whole: to read, and with `write` to write.
+        pub(crate) fn open(name: &str, write: bool) -> Result<Segment, String> {
             let c = cname(name)?;
             // SAFETY: a valid C string; the descriptor is the segment's, or closed below.
-            let fd = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDWR, 0) };
+            let fd = unsafe { libc::shm_open(c.as_ptr(), if write { libc::O_RDWR } else { libc::O_RDONLY }, 0) };
             if fd < 0 {
                 return Err(format!("shm_open {name}: {}", std::io::Error::last_os_error()));
             }
@@ -139,22 +118,7 @@ mod imp {
                 }
                 st.st_size as usize
             };
-            mapped(fd, len, name, false)
-        }
-
-        /// A view of the whole segment that is this process's own. Its holder keeps the name
-        /// for as long as a frame in it is read.
-        pub(crate) fn private(&self) -> Result<Private, String> {
-            let c = cname(&self.name)?;
-            // SAFETY: a valid C string; the descriptor is closed once the view is mapped.
-            let fd = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDWR, 0) };
-            if fd < 0 {
-                return Err(format!("shm_open {}: {}", self.name, std::io::Error::last_os_error()));
-            }
-            let ptr = map(fd, self.len, libc::MAP_PRIVATE);
-            // SAFETY: closing what this function opened.
-            unsafe { libc::close(fd) };
-            Ok(Private { ptr: ptr?, len: self.len })
+            mapped(fd, len, name, false, write)
         }
 
         /// Whether this value's drop unlinks the name, from here on.
@@ -166,13 +130,6 @@ mod imp {
         pub(crate) fn unlink(name: &str) -> bool {
             // SAFETY: a valid C string.
             cname(name).is_ok_and(|c| unsafe { libc::shm_unlink(c.as_ptr()) } == 0)
-        }
-    }
-
-    impl Drop for Private {
-        fn drop(&mut self) {
-            // SAFETY: the mapping this value made, unmapped once.
-            unsafe { libc::munmap(self.ptr.as_ptr() as *mut libc::c_void, self.len) };
         }
     }
 
@@ -189,18 +146,18 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::{Private, Segment};
+    use super::Segment;
     use std::ptr::NonNull;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS, FILE_MAP_COPY, PAGE_READWRITE,
+        CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, PAGE_READWRITE,
     };
 
     fn wide(name: &str) -> Vec<u16> {
         name.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// A view of `handle` under `access`: shared, or a copy as it is written.
+    /// A shared view of `handle` under `access`.
     fn view(handle: HANDLE, len: usize, access: u32) -> Result<NonNull<u8>, String> {
         // SAFETY: a valid section handle; `len` 0 maps the whole section.
         let ptr = unsafe { MapViewOfFile(handle, access, 0, 0, len) };
@@ -227,16 +184,17 @@ mod imp {
             }
         }
 
-        /// Open `name` whole: the view is the section's own size, and its length is read from
-        /// its header.
-        pub(crate) fn open(name: &str) -> Result<Segment, String> {
+        /// Open `name` whole, to read, and with `write` to write: the view is the section's own
+        /// size, and its length is read from its header.
+        pub(crate) fn open(name: &str, write: bool) -> Result<Segment, String> {
             let wide = wide(name);
+            let access = if write { FILE_MAP_ALL_ACCESS } else { FILE_MAP_READ };
             // SAFETY: a NUL-terminated name.
-            let handle = unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, wide.as_ptr()) };
+            let handle = unsafe { OpenFileMappingW(access, 0, wide.as_ptr()) };
             if handle.is_null() {
                 return Err(format!("OpenFileMapping {name}: {}", std::io::Error::last_os_error()));
             }
-            let ptr = match view(handle, 0, FILE_MAP_ALL_ACCESS) {
+            let ptr = match view(handle, 0, access) {
                 Ok(ptr) => ptr,
                 Err(e) => {
                     // SAFETY: the handle just opened.
@@ -250,11 +208,6 @@ mod imp {
             Ok(Segment { ptr, len: super::segment_len(capacity), handle })
         }
 
-        /// A view of the whole segment that is this process's own.
-        pub(crate) fn private(&self) -> Result<Private, String> {
-            Ok(Private { ptr: view(self.handle, self.len, FILE_MAP_COPY)? })
-        }
-
         /// A section goes with its last handle: there is no name to own or unlink.
         pub(crate) fn own(&self, _owner: bool) {}
 
@@ -263,24 +216,15 @@ mod imp {
         }
     }
 
-    fn unmap(ptr: NonNull<u8>) {
-        let view = windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: ptr.as_ptr() as *mut _ };
-        // SAFETY: a view this module mapped, unmapped once.
-        unsafe { UnmapViewOfFile(view) };
-    }
-
-    impl Drop for Private {
-        fn drop(&mut self) {
-            unmap(self.ptr);
-        }
-    }
-
     impl Drop for Segment {
         fn drop(&mut self) {
-            unmap(self.ptr);
-            // SAFETY: the handle this value holds, closed once. The section goes with its last
-            // handle; there is nothing to unlink.
-            unsafe { CloseHandle(self.handle) };
+            let view = windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.as_ptr() as *mut _ };
+            // SAFETY: the view this value mapped, unmapped once, and its handle, closed once. The
+            // section goes with its last handle; there is nothing to unlink.
+            unsafe {
+                UnmapViewOfFile(view);
+                CloseHandle(self.handle);
+            }
         }
     }
 }

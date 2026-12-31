@@ -228,12 +228,10 @@ mod shared_frames {
     /// One at a time: each reads what the session's segments hold between its own calls.
     static ALONE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
 
-    /// How many values a frame has for each way it crosses to a child: in the message; in a
-    /// segment the child copies it out of; in a segment the child reads through a view of its own.
-    const SIZES: [usize; 3] = [3, 10_000, 100_000];
-    /// The two that cross in a segment.
-    const SHARED: [usize; 2] = [SIZES[1], SIZES[2]];
-    const LONG: usize = SIZES[2];
+    /// How many values a frame has for each way it crosses to a child: in the message, and in a
+    /// segment, where the child reads it.
+    const SIZES: [usize; 2] = [3, LONG];
+    const LONG: usize = 100_000;
 
     fn frame(len: usize, value: f32) -> Data {
         let bytes: Vec<u8> = (0..len).flat_map(|i| (value + (i % 7) as f32).to_le_bytes()).collect();
@@ -269,49 +267,47 @@ mod shared_frames {
     }
 
     #[test]
-    fn a_node_writes_its_input_and_the_frame_it_was_sent_from_is_unchanged() {
+    fn a_node_reads_its_input_where_it_lies_and_writes_a_copy_of_it() {
         let _alone = ALONE.lock();
-        let mut node = child("        x = data.data\n        x *= 2\n        return {'out': x}");
+        let mut writes = child("        x = data.data\n        x *= 2\n        return {'out': x}");
+        let mut copies = child("        x = data.data.copy()\n        x *= 2\n        return {'out': x}");
+        let mut hands_back = child("        return {'out': data}");
         for len in SIZES {
             let input = frame(len, 1.0);
             let before = f32s(&input);
+            let (refused, _) = goofi_tests::run_once(&mut writes, &[("data", Some(input.clone()))], &Default::default(), &ParamGroups::new());
+            let refused = refused.expect_err("a write to an input is refused").0;
+            assert!(refused.contains("read-only") && refused.contains("data.data.copy()"), "the refusal says how to write an input ({len} values): {refused}");
+            assert_eq!(f32s(&run(&mut copies, &input)), before.iter().map(|v| v * 2.0).collect::<Vec<_>>(), "a copy is the node's to write ({len} values)");
+            assert_eq!(f32s(&run(&mut hands_back, &input)), before, "a frame handed back as it came ({len} values)");
+            assert_eq!(f32s(&input), before, "and the frame the node was sent stays as it was ({len} values)");
+        }
+    }
+
+    #[test]
+    fn an_input_a_node_keeps_stays_as_it_came_and_its_segment_is_free_when_the_node_lets_go() {
+        let _alone = ALONE.lock();
+        // A session of its own, so that its pool's segments are this situation's alone.
+        goofi_tests::session_id();
+        let _sole = goofi_tests::sole_session();
+        let session = goofi_supervisor::session::Session::hold().expect("a session");
+        let hub = std::sync::Arc::new(goofi_transport::Hub::new(session.id()));
+        // Each call answers the input of the call before it, and keeps its own. Each frame is
+        // gone here before the next is made: only the node reads the kept one.
+        let mut node = child_in(hub.clone(), "        kept, self.kept = self.kept, data.data\n        return {'out': data.data if kept is None else kept}");
+        let mut last = None;
+        for round in 0..8 {
+            let input = frame(LONG, round as f32 * 10.0);
             let out = run(&mut node, &input);
-            assert_eq!(f32s(&out), before.iter().map(|v| v * 2.0).collect::<Vec<_>>(), "the node's write is in its output ({len} values)");
-            assert_eq!(f32s(&input), before, "and not in the frame it was sent from ({len} values)");
-            // The same frame again: its copy in shared memory is the one the first call read.
-            assert_eq!(f32s(&run(&mut node, &input)), f32s(&out), "the second read of one frame ({len} values)");
+            assert_eq!(f32s(&out), last.unwrap_or_else(|| f32s(&input)), "round {round} answers the frame of the round before");
+            last = Some(f32s(&input));
         }
-    }
-
-    #[test]
-    fn an_input_a_node_keeps_is_its_own_after_the_call() {
-        let _alone = ALONE.lock();
-        // Each call answers the input of the call before it. Each frame is gone before the next
-        // is made, so the next lies in the segment the kept one was read from.
-        for len in SHARED {
-            let mut node = child("        kept, self.kept = self.kept, data.data\n        return {'out': data.data if kept is None else kept}");
-            let mut last = None;
-            for round in 0..6 {
-                let input = frame(len, round as f32 * 10.0);
-                let out = run(&mut node, &input);
-                assert_eq!(f32s(&out), last.unwrap_or_else(|| f32s(&input)), "round {round} answers the frame of the round before ({len} values)");
-                last = Some(f32s(&input));
-            }
-        }
-    }
-
-    #[test]
-    fn a_node_answers_the_frame_object_it_was_given_as_it_left_it() {
-        let _alone = ALONE.lock();
-        let mut untouched = child("        return {'out': data}");
-        let mut written = child("        data.data[0] = -5\n        return {'out': data}");
-        for len in SIZES {
-            let input = frame(len, 4.0);
-            assert_eq!(f32s(&run(&mut untouched, &input)), f32s(&input), "a frame handed back as it came ({len} values)");
-            let mut expected = f32s(&input);
-            expected[0] = -5.0;
-            assert_eq!(f32s(&run(&mut written, &input)), expected, "a frame written in place and handed back ({len} values)");
-            assert_eq!(f32s(&input)[0], 4.0, "the sender's frame ({len} values)");
+        // Linux lists the names; no other system does. The kept frame's segment and one more: a
+        // segment the node let go of holds the next frame.
+        let prefix = format!("{}m", goofi_supervisor::session::shm_prefix(session.id()));
+        if let Ok(names) = std::fs::read_dir("/dev/shm") {
+            let made = names.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix)).count();
+            assert!((1..=2).contains(&made), "the session's pool made {made} segments for eight frames");
         }
     }
 
@@ -320,13 +316,11 @@ mod shared_frames {
         let _alone = ALONE.lock();
         let mut first = child("        return {'out': data.data + 1}");
         let mut second = child("        return {'out': data.data.astype(np.float64) * 3}");
-        for len in SHARED {
-            for round in 0..10 {
-                let input = frame(len, round as f32);
-                let between = run(&mut first, &input);
-                let out = run(&mut second, &between);
-                assert_eq!(f32s(&out), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "round {round} ({len} values)");
-            }
+        for round in 0..10 {
+            let input = frame(LONG, round as f32);
+            let between = run(&mut first, &input);
+            let out = run(&mut second, &between);
+            assert_eq!(f32s(&out), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "round {round}");
         }
         // The first is gone: the frame it made is still the session's to read and to send on.
         let input = frame(LONG, 5.0);

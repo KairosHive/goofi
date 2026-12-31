@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goofi_core::Memory;
+use goofi_core::{Carrier, Memory, Place};
 
 use crate::link::{self, Line};
 use crate::shm::{segment_len, Segment, HEADER};
@@ -78,7 +78,7 @@ impl Mailbox {
 
     fn open(session: &str, exchange: u64, side: char, generation: u64) -> Result<Mailbox, String> {
         let name = segment_name(session, exchange, side, generation);
-        let current = Segment::open(&name)?;
+        let current = Segment::open(&name, true)?;
         if current.len() < HEADER {
             return Err(format!("the segment {name} is too short"));
         }
@@ -179,6 +179,8 @@ pub struct Exchange {
     /// The session's pool and this exchange's number, which names its child's pool there.
     pool: Arc<Pool>,
     number: u64,
+    /// The frames the child's last answer said it still reads where they lie, each held.
+    kept: Vec<(Place, Arc<dyn Memory>)>,
 }
 
 impl Drop for Exchange {
@@ -195,7 +197,7 @@ impl Exchange {
         let reply = Mailbox::make(hub.id(), exchange, 'a', 0, FIRST_CAPACITY)?;
         let host = link::Host::open()?;
         let env = format!("{};{exchange};{};{}", hub.id(), host.port(), host.token());
-        Ok(Exchange { request, reply, host, line: None, env, seq: 0, pool: hub.pool().clone(), number: exchange })
+        Ok(Exchange { request, reply, host, line: None, env, seq: 0, pool: hub.pool().clone(), number: exchange, kept: Vec::new() })
     }
 
     /// The value of [`ENV`] the child reads.
@@ -217,7 +219,8 @@ impl Exchange {
         // found gone before its answer is read, and the answer goes through first.
         let mut ended: Option<Result<String, std::io::Error>> = None;
         loop {
-            if let Some((_, frame)) = self.reply.read(<[u8]>::to_vec)?.filter(|(s, _)| *s == seq) {
+            if let Some((_, mut frame)) = self.reply.read(<[u8]>::to_vec)?.filter(|(s, _)| *s == seq) {
+                self.keep(&mut frame)?;
                 return Ok(frame);
             }
             match ended {
@@ -232,6 +235,23 @@ impl Exchange {
                 Ok(()) => self.line.as_mut().ok_or("the child's doorbell is not connected")?.wait_until(Some(Instant::now() + SLICE)).err().map(Err),
             };
         }
+    }
+
+    /// Take the end off an answer: the places of the frames the child still reads where they
+    /// lie, and how many bytes they are. This process holds each from the call that sent it,
+    /// whose caller holds it still, until an answer names it no more.
+    fn keep(&mut self, answer: &mut Vec<u8>) -> Result<(), String> {
+        let mut end = |len: usize| answer.len().checked_sub(len).map(|at| answer.split_off(at)).ok_or("an answer shorter than its end");
+        let len = u32::from_le_bytes(end(4)?.try_into().expect("four bytes")) as usize;
+        let mut held = std::mem::take(&mut self.kept);
+        for place in end(len)?.as_chunks::<24>().0 {
+            let memory = match held.iter().position(|(at, _)| at == place) {
+                Some(at) => held.swap_remove(at).1,
+                None => self.pool.open(place, 0)?.0,
+            };
+            self.kept.push((*place, memory));
+        }
+        Ok(())
     }
 
     /// Write one request and ring; [`Self::answer`] waits for what comes back.
@@ -321,10 +341,10 @@ impl Served {
 
     pub fn answer(&mut self, seq: u32, reply: &[u8]) -> Result<(), String> {
         let seq_bytes = seq.to_le_bytes();
-        // Before the answer can be read: after it, the segments of this call's frames are free
-        // to hold the next ones.
-        self.pool.settle();
-        self.reply.write(&[&seq_bytes[..], reply])?;
+        // The answer ends with the frames this child still reads where they lie. Once it is read,
+        // the segment of every other frame of the call is free to hold the next one.
+        let kept = self.pool.settle();
+        self.reply.write(&[&seq_bytes[..], reply, &kept, &(kept.len() as u32).to_le_bytes()])?;
         self.answered = Some(seq);
         self.line.ring(ANSWERED).map_err(|e| format!("the doorbell: {e}"))
     }

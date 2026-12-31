@@ -189,6 +189,9 @@ class Smooth(goofi.SignalNode):
         return np.apply_along_axis(lambda v: np.convolve(v, kernel, mode="same"), -1, data.data)
 ```
 
+An input's array is read-only, because its other readers share it. A node that writes it copies
+it first: `x = data.data.copy()`.
+
 Run `goofi library refresh`, and `signal:Smooth` is in the node list. A Rust file is an audio,
 signal or graphics node, and a `.wgsl` file is a shader node. See
 [Authoring nodes](https://goofi.kairos-hive.org/docs/authoring/).
