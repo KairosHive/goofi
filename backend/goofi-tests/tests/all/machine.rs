@@ -510,6 +510,7 @@ fn value_at(ev: &PyExprEvaluator, d: &Data, t: f64) -> f64 {
 
 #[test]
 fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
+    goofi_tests::walled_home();
     // A two-state ping-pong with sample-length dwells and travel, driven on explicit instants: the
     // same model advanced densely, sparsely, and with one long catch-up lands every deadline at the
     // same instant and writes the same frames, because no wake time enters a stamp.
@@ -649,6 +650,7 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
 
 #[test]
 fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
+    goofi_tests::walled_home();
     // A hub with three dead-end spokes, on explicit instants: each second's decision is read off
     // where the playhead went, then a jump puts it back in the hub, its place in a sequence kept.
     let ev = Arc::new(PyExprEvaluator::new().unwrap());
@@ -702,6 +704,7 @@ fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
 
 #[test]
 fn a_transition_is_taken_on_its_edge_sets_its_values_and_draws_its_time_from_the_seed() {
+    goofi_tests::walled_home();
     let ev = Arc::new(PyExprEvaluator::new().unwrap());
     let none = |t: &Target| Err(format!("{t:?} is not readable here"));
 
@@ -840,6 +843,7 @@ fn a_transition_is_taken_on_its_edge_sets_its_values_and_draws_its_time_from_the
 
 #[test]
 fn a_state_sets_an_attribute_by_an_expression_read_as_the_playhead_lands_and_when_what_it_reads_moves() {
+    goofi_tests::walled_home();
     let ev = Arc::new(PyExprEvaluator::new().unwrap());
     // NaN stands for a variable that cannot be read.
     let knob = std::cell::Cell::new(0.25_f64);
