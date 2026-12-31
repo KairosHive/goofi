@@ -14,7 +14,7 @@ use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::Arc;
 
-use goofi_core::{Coord, Data, MetaValue, Value, META_CHANNELS, META_INDEX, META_PROCEND, META_PROCSTART, META_SOURCE, META_UFREQ};
+use goofi_core::{Carrier, Coord, Copied, Data, Memory, MetaValue, Place, Value, META_CHANNELS, META_INDEX, META_PROCEND, META_PROCSTART, META_SOURCE, META_UFREQ};
 use rmpv::Value as Mp;
 use xxhash_rust::xxh3::Xxh3;
 
@@ -99,7 +99,7 @@ fn stream<'a, T: serde::Serialize + ?Sized>(what: &str, value: &T, out: &mut imp
     rmp_serde::encode::write(&mut Pieces(out), value).map_err(|e| EncodeError::Serialize(format!("{what}: {e}")))
 }
 
-/// A sink that only counts: how a frame's length is known before its loan is taken.
+/// A sink that only counts: how a streamed part's length is known before it is written.
 struct Count(usize);
 
 impl<'a> Out<'a> for Count {
@@ -145,25 +145,41 @@ impl<'a> Out<'a> for Segments<'a> {
 
 /// Encode a `Data` into a fresh GOOF frame.
 pub fn encode(d: &Data) -> Result<Vec<u8>, EncodeError> {
-    let mut out = Vec::with_capacity(encoded_len(d)?);
-    encode_into(d, &mut out)?;
+    let frame = Frame::of(d, &Copied)?;
+    let mut out = Vec::with_capacity(frame.len);
+    frame.write(&mut out)?;
     Ok(out)
 }
 
-/// How many bytes [`encode_into`] writes for `d`.
-pub fn encoded_len(d: &Data) -> Result<usize, EncodeError> {
-    let mut count = Count(0);
-    encode_into(d, &mut count)?;
-    Ok(count.0)
+/// The tag of an array frame whose body ends in a [`Place`] where its samples would stand: what
+/// a [`Carrier`] with memory in common sends, and no file or socket ever holds.
+const PLACED_TAG: u8 = 5;
+
+/// A frame ready to write, its every length checked: a frame is never built, then copied, and
+/// a length the wire has no field for is refused before the first byte.
+pub(crate) struct Frame<'a> {
+    tag: u8,
+    meta: Vec<u8>,
+    body: Body<'a>,
+    /// What [`Frame::write`] puts.
+    pub(crate) len: usize,
 }
 
-/// Write `d`'s frame to `out`, the body in place: a frame is never built, then copied. An `Err`
-/// is decided before the first byte is put, so it leaves `out` as it was.
-pub fn encode_into<'a>(d: &'a Data, out: &mut impl Out<'a>) -> Result<(), EncodeError> {
-    let meta = pack_meta(d)?;
-    let body = Body::of(d)?;
-    put_header(out, d.dtype_tag(), &meta, body.len())?;
-    body.write(out)
+impl<'a> Frame<'a> {
+    /// `d`'s frame. `carrier` is asked once of each array whether it crosses as its place.
+    pub(crate) fn of(d: &'a Data, carrier: &dyn Carrier) -> Result<Frame<'a>, EncodeError> {
+        let meta = pack_meta(d)?;
+        let body = Body::of(d, carrier)?;
+        u32_of("meta", meta.len())?;
+        u32_of("body", body.len())?;
+        let tag = if matches!(body, Body::Placed { .. }) { PLACED_TAG } else { d.dtype_tag() };
+        Ok(Frame { tag, len: body_at(meta.len()) + body.len(), meta, body })
+    }
+
+    pub(crate) fn write(self, out: &mut impl Out<'a>) -> Result<(), EncodeError> {
+        put_header(out, self.tag, &self.meta, self.body.len())?;
+        self.body.write(out)
+    }
 }
 
 /// The header every frame carries, its packed meta and the pad that brings the body onto the
@@ -185,36 +201,44 @@ fn body_at(meta_len: usize) -> usize {
     aligned(HEADER_SIZE + meta_len)
 }
 
-/// A frame's body, its every length checked before a byte of it is written.
+/// A frame's body, its every length known.
 enum Body<'a> {
     /// [`array_head_bytes`], then the samples themselves.
     Array { head: Vec<u8>, samples: &'a [u8] },
+    /// [`array_head_bytes`], then where the samples lie.
+    Placed { head: Vec<u8>, place: Place },
     Str(&'a [u8]),
     /// The texture, and the length its packed form takes.
     Texture { texture: &'a goofi_core::texture::Texture, len: usize },
     Functional(&'a [u8]),
-    /// Per entry: the key's length, the value frame's length, and that frame's length as bytes.
-    Table { map: &'a indexmap::IndexMap<String, Data>, count: [u8; 4], heads: Vec<([u8; 2], usize, [u8; 4])> },
+    /// Per entry: the key and its length, the value's frame and its length.
+    Table { count: [u8; 4], entries: Vec<([u8; 2], &'a str, [u8; 4], Frame<'a>)> },
 }
 
 impl<'a> Body<'a> {
-    fn of(d: &'a Data) -> Result<Body<'a>, EncodeError> {
+    fn of(d: &'a Data, carrier: &dyn Carrier) -> Result<Body<'a>, EncodeError> {
         Ok(match d.value() {
             Value::Texture(t) => {
                 let mut count = Count(0);
                 stream("texture", &**t, &mut count)?;
                 Body::Texture { texture: t, len: count.0 }
             }
-            Value::Array(store) => Body::Array { head: array_head_bytes(b"<f4", store.shape())?, samples: store.as_bytes() },
+            Value::Array(store) => {
+                let head = array_head_bytes(b"<f4", store.shape())?;
+                match carrier.place(store) {
+                    Some(place) => Body::Placed { head, place },
+                    None => Body::Array { head, samples: store.as_bytes() },
+                }
+            }
             Value::Str(s) => Body::Str(s.as_bytes()),
             Value::Functional(code) => Body::Functional(code),
             Value::Table(map) => {
-                let mut heads = Vec::with_capacity(map.len());
+                let mut entries = Vec::with_capacity(map.len());
                 for (key, value) in map.iter() {
-                    let len = encoded_len(value)?;
-                    heads.push((u16_of("table key", key.len())?, len, u32_of("table value", len)?));
+                    let frame = Frame::of(value, carrier)?;
+                    entries.push((u16_of("table key", key.len())?, key.as_str(), u32_of("table value", frame.len)?, frame));
                 }
-                Body::Table { map, count: u32_of("table count", map.len())?, heads }
+                Body::Table { count: u32_of("table count", map.len())?, entries }
             }
         })
     }
@@ -222,9 +246,10 @@ impl<'a> Body<'a> {
     fn len(&self) -> usize {
         match self {
             Body::Array { head, samples } => head.len() + samples.len(),
+            Body::Placed { head, place } => head.len() + place.len(),
             Body::Str(s) | Body::Functional(s) => s.len(),
             Body::Texture { len, .. } => *len,
-            Body::Table { map, heads, .. } => 4 + map.keys().zip(heads).map(|(k, (_, len, _))| 2 + k.len() + 4 + len).sum::<usize>(),
+            Body::Table { entries, .. } => 4 + entries.iter().map(|(_, key, _, frame)| 2 + key.len() + 4 + frame.len).sum::<usize>(),
         }
     }
 
@@ -234,15 +259,19 @@ impl<'a> Body<'a> {
                 out.put(&head);
                 out.put_samples(samples);
             }
+            Body::Placed { head, place } => {
+                out.put(&head);
+                out.put(&place);
+            }
             Body::Str(s) | Body::Functional(s) => out.put(s),
             Body::Texture { texture, .. } => stream("texture", texture, out)?,
-            Body::Table { map, count, heads } => {
+            Body::Table { count, entries } => {
                 out.put(&count);
-                for ((key, value), (klen, _, vlen)) in map.iter().zip(heads) {
+                for (klen, key, vlen, frame) in entries {
                     out.put(&klen);
                     out.put(key.as_bytes());
                     out.put(&vlen);
-                    encode_into(value, out)?;
+                    frame.write(out)?;
                 }
             }
         }
@@ -495,14 +524,13 @@ pub fn frame_meta(frame: &[u8]) -> std::result::Result<goofi_core::Meta, String>
 /// An array body's dtype string, shape and samples, BORROWED and whatever the dtype — what a
 /// reader needs to plan for a frame without decoding one.
 pub fn array_head(body: &[u8]) -> Option<(&[u8], Vec<usize>, &[u8])> {
-    let segments = [body];
-    let mut cur = Cursor::new(&segments);
+    let mut cur = Cursor::new(body);
     let (dtype, shape) = read_array_head(&mut cur).ok()?;
-    Some((dtype, shape, cur.rest().ok()?))
+    Some((dtype, shape, cur.rest()))
 }
 
 /// The head [`array_head_bytes`] writes, read off the front of an array body.
-fn read_array_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(&'a [u8], Vec<usize>), String> {
+fn read_array_head<'a>(cur: &mut Cursor<'a>) -> std::result::Result<(&'a [u8], Vec<usize>), String> {
     let ndim = cur.u8("array ndim")?;
     let dslen = cur.u8("array dtype len")?;
     let dtype = cur.take(dslen, "array dtype string")?;
@@ -520,108 +548,91 @@ pub fn decode(frame: &[u8]) -> std::result::Result<Data, String> {
 /// are a view of the bytes they arrived in, never copied out of them.
 pub fn decode_owned(buf: Vec<u8>) -> std::result::Result<Data, String> {
     let range = 0..buf.len();
-    decode_at(&Arc::new(buf), range, 0)
+    decode_at(&(Arc::new(buf) as Arc<dyn Memory>), range, 0, &Copied)
 }
 
 const MAX_DEPTH: usize = 64;
 
-pub(crate) fn decode_at(buf: &Arc<Vec<u8>>, at: Range<usize>, depth: usize) -> std::result::Result<Data, String> {
+pub(crate) fn decode_at(buf: &Arc<dyn Memory>, at: Range<usize>, depth: usize, carrier: &dyn Carrier) -> std::result::Result<Data, String> {
     if depth >= MAX_DEPTH { return Err("frame nesting exceeds 64 levels".into()); }
-    let frame = &buf[at.clone()];
+    let bytes = buf.bytes();
+    let frame = bytes.get(at.clone()).ok_or("a frame beyond its buffer")?;
     let (tag, meta, body) = split_at(frame)?;
     let meta = parse_meta(&frame[meta])?;
     let body = at.start + body.start..at.start + body.end;
     match tag {
         0 => decode_array_body(buf, body, meta),
         1 => {
-            let s = std::str::from_utf8(&buf[body]).map_err(|e| e.to_string())?;
+            let s = std::str::from_utf8(&bytes[body]).map_err(|e| e.to_string())?;
             Ok(Data::string(s, meta))
         }
-        2 => decode_table(buf, body, meta, depth),
-        3 => Data::texture(rmp_serde::from_slice(&buf[body]).map_err(|e| e.to_string())?, meta),
-        4 => Ok(Data::functional(buf[body].to_vec(), meta)),
+        2 => decode_table(buf, body, meta, depth, carrier),
+        3 => Data::texture(rmp_serde::from_slice(&bytes[body]).map_err(|e| e.to_string())?, meta),
+        4 => Ok(Data::functional(bytes[body].to_vec(), meta)),
+        PLACED_TAG => decode_placed(&bytes[body], meta, carrier),
         STAMPS_TAG => Err("a stamps frame carries no data".into()),
         other => Err(format!("unknown dtype tag {other}")),
     }
 }
 
-/// A forward-only, bounds-checked reader over byte runs read as one: a hostile frame yields
-/// `Err`, never a panic. A field never straddles two runs; a whole frame may, and is gathered.
-pub(crate) struct Cursor<'s, 'a> {
-    segments: &'s [&'a [u8]],
-    seg: usize,
+/// A forward-only, bounds-checked reader: a hostile frame yields `Err`, never a panic.
+pub(crate) struct Cursor<'a> {
+    bytes: &'a [u8],
     pub(crate) off: usize,
 }
 
-impl<'s, 'a> Cursor<'s, 'a> {
-    pub(crate) fn new(segments: &'s [&'a [u8]]) -> Cursor<'s, 'a> {
-        Cursor { segments, seg: 0, off: 0 }
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Cursor<'a> {
+        Cursor { bytes, off: 0 }
     }
-    /// Where the next byte is: its segment, and its offset within it.
-    fn at(&mut self) -> (usize, usize) {
-        while self.seg < self.segments.len() && self.off == self.segments[self.seg].len() {
-            self.seg += 1;
-            self.off = 0;
-        }
-        (self.seg, self.off)
-    }
+
     /// The next `n` bytes, advancing past them; `what` names them in the error.
     pub(crate) fn take(&mut self, n: usize, what: &str) -> std::result::Result<&'a [u8], String> {
-        let (seg, off) = self.at();
-        if n == 0 {
-            return Ok(&[]);
-        }
-        let segment = self.segments.get(seg).ok_or_else(|| format!("{what} truncated"))?;
-        let end = off.checked_add(n).ok_or_else(|| format!("{what} length overflow"))?;
-        let s = segment.get(off..end).ok_or_else(|| format!("{what} truncated"))?;
+        let end = self.off.checked_add(n).ok_or_else(|| format!("{what} length overflow"))?;
+        let s = self.bytes.get(self.off..end).ok_or_else(|| format!("{what} truncated"))?;
         self.off = end;
         Ok(s)
     }
-    /// The next `n` bytes gathered into a buffer of their own, across runs: a frame's head and its
-    /// samples are two runs, and the one copy here is the copy that owns the frame.
-    pub(crate) fn gather(&mut self, n: usize, what: &str) -> std::result::Result<Vec<u8>, String> {
-        let mut out = Vec::with_capacity(n);
-        while out.len() < n {
-            let (seg, off) = self.at();
-            let segment = self.segments.get(seg).ok_or_else(|| format!("{what} truncated"))?;
-            let piece = &segment[off..segment.len().min(off + n - out.len())];
-            out.extend_from_slice(piece);
-            self.off = off + piece.len();
-        }
-        Ok(out)
-    }
+
     pub(crate) fn u8(&mut self, what: &str) -> std::result::Result<usize, String> {
         Ok(self.take(1, what)?[0] as usize)
     }
+
     pub(crate) fn u16(&mut self, what: &str) -> std::result::Result<usize, String> {
         let b = self.take(2, what)?;
         Ok(u16::from_le_bytes([b[0], b[1]]) as usize)
     }
+
     pub(crate) fn u32(&mut self, what: &str) -> std::result::Result<usize, String> {
         let b = self.take(4, what)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
     }
-    /// Everything left, which must lie in one segment.
-    pub(crate) fn rest(mut self) -> std::result::Result<&'a [u8], String> {
-        let (seg, off) = self.at();
-        let mut segments = self.segments.iter().skip(seg);
-        let rest = segments.next().map_or(&[][..], |s| &s[off..]);
-        match segments.any(|s| !s.is_empty()) {
-            true => Err("a trailing run straddles segments".into()),
-            false => Ok(rest),
-        }
+
+    /// Everything left.
+    pub(crate) fn rest(self) -> &'a [u8] {
+        &self.bytes[self.off..]
     }
-    pub(crate) fn done(&mut self) -> bool {
-        let (seg, _) = self.at();
-        seg == self.segments.len()
+
+    pub(crate) fn done(&self) -> bool {
+        self.off == self.bytes.len()
     }
+}
+
+/// Decode a placed array: its head, then the place a [`Carrier`] opens its samples at.
+fn decode_placed(body: &[u8], meta: goofi_core::Meta, carrier: &dyn Carrier) -> std::result::Result<Data, String> {
+    let mut cur = Cursor::new(body);
+    let (_, shape) = read_array_head(&mut cur)?;
+    let place: Place = cur.rest().try_into().map_err(|_| "a placed array with no place")?;
+    let len = shape.iter().try_fold(4usize, |n, &d| n.checked_mul(d)).ok_or("invalid Data: array byte length overflows usize")?;
+    let (memory, at) = carrier.open(&place, len)?;
+    Data::array_shared(shape, memory, at..at + len, meta)
 }
 
 /// Decode an array body: the ingest boundary, where a foreign source dtype is cast to f32, and a
 /// frame already f32 is viewed where it lies.
-fn decode_array_body(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta) -> std::result::Result<Data, String> {
-    let segments = [&buf[body.clone()]];
-    let mut cur = Cursor::new(&segments);
+fn decode_array_body(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta) -> std::result::Result<Data, String> {
+    let bytes = buf.bytes();
+    let mut cur = Cursor::new(&bytes[body.clone()]);
     let (dtype, shape) = read_array_head(&mut cur)?;
     let dstr = std::str::from_utf8(dtype).map_err(|e| e.to_string())?;
     let src = goofi_core::SrcDtype::from_numpy_typestr(dstr)
@@ -631,13 +642,12 @@ fn decode_array_body(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::M
     if src == goofi_core::SrcDtype::F32 {
         return Data::array_shared(shape, buf.clone(), samples, meta);
     }
-    let f32_bytes = goofi_core::cast_to_f32(src, &buf[samples])?;
+    let f32_bytes = goofi_core::cast_to_f32(src, &bytes[samples])?;
     Data::array_f32(shape, f32_bytes, meta)
 }
 
-fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, depth: usize) -> std::result::Result<Data, String> {
-    let segments = [&buf[body.clone()]];
-    let mut cur = Cursor::new(&segments);
+fn decode_table(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta, depth: usize, carrier: &dyn Carrier) -> std::result::Result<Data, String> {
+    let mut cur = Cursor::new(&buf.bytes()[body.clone()]);
     let n = cur.u32("table count")?;
     let mut map: indexmap::IndexMap<String, Data> = indexmap::IndexMap::new();
     for _ in 0..n {
@@ -648,7 +658,7 @@ fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, 
         let vlen = cur.u32("table value length")?;
         let start = body.start + cur.off;
         cur.take(vlen, "table value frame")?;
-        let child = decode_at(buf, start..start + vlen, depth + 1)?;
+        let child = decode_at(buf, start..start + vlen, depth + 1, carrier)?;
         map.insert(key, child);
     }
     Ok(Data::table(map, meta))

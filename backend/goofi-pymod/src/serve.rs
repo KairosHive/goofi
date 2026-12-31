@@ -40,13 +40,23 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
 /// Open the child's end of the exchange and answer calls until the parent says stop.
 fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool)], out_slots: &[&str]) -> Result<(), String> {
     let mut served = goofi_transport::Served::open_from_env()?;
+    // How an array crosses, and where a long one a node makes is written.
+    let pool = served.pool().clone();
+    let _ = crate::data::POOL.set(pool.clone());
+    let response = |outputs: &[(&str, Emitted<'_>)], clears: &[String]| {
+        let mut out = Vec::new();
+        match encode_response(outputs, clears, &mut out, &*pool) {
+            Ok(()) => out,
+            Err(e) => encode_error_response(&e.to_string()),
+        }
+    };
     let mut warned: HashSet<SrcDtype> = HashSet::new();
     // The live params, seeded by the setup and moved one at a time: a tick carries none.
     let mut params = goofi_core::node::ParamGroups::new();
     // Decode one call → run the node → encode the response. A MALFORMED request is fatal; a node
     // raise is a per-call error response, which the parent surfaces without respawning the child.
-    let mut handle = |now: f64, body: &[u8]| -> PyResult<Vec<u8>> {
-        let arrived = match decode_request(&[body]).map_err(pyo3::exceptions::PyValueError::new_err)? {
+    let mut handle = |now: f64, call: &std::sync::Arc<dyn goofi_core::Memory>, at: usize| -> PyResult<Vec<u8>> {
+        let arrived = match decode_request(call, at, &*pool).map_err(pyo3::exceptions::PyValueError::new_err)? {
             // Setup is a call of its own, with the params it seeds; a raise is the engine's to retry.
             Request::Setup { params: seeded } => {
                 params = seeded;
@@ -88,20 +98,13 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
     loop {
         // DETACHED: holding the GIL over the wait would starve a node's own Python threads, and
         // a receiver thread started in `setup()` is this tier's canonical shape.
-        let Some((seq, body)) = py.detach(|| served.wait(None))? else { continue };
-        let (now, request) = split_call(&body)?;
-        let resp = handle(now, request).map_err(|e| format!("node process: {e}"))?;
+        let Some((seq, call)) = py.detach(|| served.wait(None))? else { continue };
+        let (now, request) = split_call(call.bytes())?;
+        // Every frame of the request is gone by the answer, but what the node kept.
+        let resp = handle(now, &call, call.bytes().len() - request.len()).map_err(|e| format!("node process: {e}"))?;
         served.answer(seq, &resp)?;
         if is_stop(&[request]) {
             return Ok(());
         }
-    }
-}
-
-fn response(outputs: &[(&str, Emitted<'_>)], clears: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    match encode_response(outputs, clears, &mut out) {
-        Ok(()) => out,
-        Err(e) => encode_error_response(&e.to_string()),
     }
 }

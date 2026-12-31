@@ -681,6 +681,10 @@ pub fn spawn_workers(state: &AppState) {
                 return;
             }
             let due = broadcast.due();
+            if due {
+                // A segment nobody holds goes on this pace, with or without a frame in flight.
+                state.hub.pool().trim();
+            }
             let (edits, collected) = {
                 let mut g = state.graph.lock();
                 // Readers derive from settled state: a drain that moved none owes them no wake.

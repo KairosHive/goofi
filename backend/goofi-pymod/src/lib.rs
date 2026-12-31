@@ -15,7 +15,7 @@ mod params;
 #[cfg(feature = "extension-module")]
 mod serve;
 
-pub use data::numpy_f32;
+pub use data::array;
 
 use pyo3::prelude::*;
 

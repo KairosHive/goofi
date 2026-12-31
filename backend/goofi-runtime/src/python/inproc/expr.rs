@@ -259,7 +259,7 @@ fn qtz_core(volts: f64, scale: &str, root: Root) -> PyResult<f64> {
 /// a table or a texture is `None`.
 fn data_to_py(py: Python<'_>, d: &Data) -> PyResult<Py<PyAny>> {
     match d.value() {
-        Value::Array(s) => Ok(goofi_pymod::numpy_f32(py, s.shape(), s.as_bytes())?.unbind()),
+        Value::Array(_) => Ok(goofi_pymod::array(py, d)?.unbind()),
         Value::Str(st) => Ok(PyString::new(py, st.as_ref()).into_any().unbind()),
         Value::Table(_) | Value::Texture(_) | Value::Functional(_) => Ok(py.None()),
     }

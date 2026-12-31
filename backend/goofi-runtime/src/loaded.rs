@@ -4,7 +4,9 @@
 use std::ffi::c_void;
 
 use goofi_codec::rpc::{self, Output, ProcessOutput, Response};
-use goofi_core::Data;
+use std::sync::Arc;
+
+use goofi_core::{Carrier, Copied, Data};
 use goofi_core::node::{NodeManifest, ParamKey, Params};
 
 use goofi_sdk::node::abi::{collect, Bytes, Ctx, Segments, VTable};
@@ -25,13 +27,13 @@ impl Loaded {
 
     /// A fresh instance of the type `manifest` declares.
     pub fn instantiate(&self, manifest: &'static NodeManifest) -> Box<dyn Node> {
-        Box::new(CodecNode::new(self.raw(), in_slots(manifest)))
+        Box::new(CodecNode::new(self.raw(Arc::new(Copied)), in_slots(manifest)))
     }
 
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
-    /// across its exchange.
-    pub fn raw(&self) -> Raw {
-        Raw { node: unsafe { (self.vtable.create)() }, vtable: self.vtable }
+    /// across its exchange. `carrier` is how its arrays cross.
+    pub fn raw(&self, carrier: Arc<dyn Carrier>) -> Raw {
+        Raw { node: unsafe { (self.vtable.create)() }, vtable: self.vtable, carrier }
     }
 }
 
@@ -39,6 +41,7 @@ impl Loaded {
 pub struct Raw {
     node: *mut c_void,
     vtable: &'static VTable,
+    carrier: Arc<dyn Carrier>,
 }
 
 // The instance is used from the one thread that runs it, as every node is.
@@ -48,6 +51,8 @@ unsafe impl Send for Raw {}
 /// one child RPC: every implementation takes `now` and the request's runs.
 pub trait Call: Send {
     fn call(&mut self, now: f64, request: &[&[u8]]) -> Result<Vec<u8>, String>;
+    /// How an array of a request crosses to the answerer, and one of its reply back.
+    fn carrier(&self) -> Arc<dyn Carrier>;
     /// Whether the answerer holds no params yet — a child not running — so the next call must be
     /// a setup carrying the whole map. False for the vtable, which lives as long as the node.
     fn needs_seed(&mut self) -> bool {
@@ -62,9 +67,14 @@ impl Call for Raw {
         }
         let runs: Vec<Bytes> = request.iter().map(|r| Bytes::of(r)).collect();
         let mut reply: Vec<u8> = Vec::new();
-        // SAFETY: the entry is the node's own, `request` and the sink live for the call.
-        unsafe { (self.vtable.call)(self.node, Ctx { now }, Segments::of(&runs), &mut reply as *mut Vec<u8> as *mut c_void, collect) };
+        let carrier: &dyn Carrier = &*self.carrier;
+        let ctx = Ctx { now, carrier: &carrier as *const &dyn Carrier as *const c_void };
+        // SAFETY: the entry is the node's own; `request`, the carrier and the sink live for the call.
+        unsafe { (self.vtable.call)(self.node, ctx, Segments::of(&runs), &mut reply as *mut Vec<u8> as *mut c_void, collect) };
         Ok(reply)
+    }
+    fn carrier(&self) -> Arc<dyn Carrier> {
+        self.carrier.clone()
     }
 }
 
@@ -94,7 +104,7 @@ impl<C: Call> CodecNode<C> {
     }
 
     fn call(&mut self, now: f64, request: &[&[u8]]) -> Result<Response, String> {
-        rpc::decode_response(self.call.call(now, request)?)
+        rpc::decode_response(self.call.call(now, request)?, &*self.call.carrier())
     }
 
     /// A child that is not running knows no params: it is seeded with the whole map before it is
@@ -137,7 +147,8 @@ impl<C: Call> Node for CodecNode<C> {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, ctx: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
         self.seed(ctx.now, p)?;
         let present = present(self.in_slots.iter().copied(), inp);
-        let request = goofi_codec::rpc::encode_request(&present).map_err(|e| NodeError(e.to_string()))?;
+        let carrier = self.call.carrier();
+        let request = goofi_codec::rpc::encode_request(&present, &*carrier).map_err(|e| NodeError(e.to_string()))?;
         match self.call(ctx.now, &request.iter().map(|r| &**r).collect::<Vec<_>>()) {
             Ok(Response::Process(result)) => apply(result, inp, out, ctx),
             other => Self::done(other),

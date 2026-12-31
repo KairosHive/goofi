@@ -3,10 +3,14 @@
 //! rings once it has written.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use goofi_core::Memory;
+
 use crate::link::{self, Line};
-use crate::shm::Segment;
+use crate::shm::{segment_len, Segment, HEADER};
+use crate::pool::{Loan, Pool};
 use crate::Hub;
 
 /// What a child reads to find its parent: `<session>;<exchange>;<port>;<token>`.
@@ -23,15 +27,6 @@ pub(crate) const SLICE: Duration = Duration::from_millis(100);
 /// What a mailbox's first segment holds; a larger message moves it to a larger one.
 const FIRST_CAPACITY: usize = 64 * 1024;
 
-/// A mailbox segment: `[capacity][seq][len][moved]` then the message. `seq` is odd while a
-/// write is in progress; `moved` names the generation the mailbox went on to, or 0.
-const HEADER: usize = 32;
-
-/// The whole length of a segment holding `capacity` bytes of message.
-pub(crate) fn mailbox_len(capacity: usize) -> usize {
-    HEADER + capacity
-}
-
 /// The name of one mailbox segment, `/g<session>_<exchange><side><generation>`: under the
 /// session's prefix, which the session sweep removes a crash's leftovers by, and short, for
 /// macOS's 31-character limit on them.
@@ -40,7 +35,8 @@ fn segment_name(session: &str, exchange: u64, side: char, generation: u64) -> St
     format!("{prefix}{}{exchange}{side}{generation}", goofi_supervisor::session::shm_prefix(session))
 }
 
-/// The header words of a mapped segment.
+/// The header words of a mailbox segment: `[capacity][seq][len][moved]`, then the message. `seq`
+/// is odd while a write is in progress; `moved` names the generation the mailbox went on to, or 0.
 struct Head {
     capacity: *const AtomicU64,
     seq: *const AtomicU64,
@@ -75,7 +71,7 @@ struct Mailbox {
 impl Mailbox {
     fn make(session: &str, exchange: u64, side: char, generation: u64, capacity: usize) -> Result<Mailbox, String> {
         let name = segment_name(session, exchange, side, generation);
-        let current = Segment::create(&name, mailbox_len(capacity))?;
+        let current = Segment::create(&name, segment_len(capacity))?;
         // SAFETY: a fresh, zeroed mapping; the capacity is what `open` reads first.
         unsafe { (*Head::of(&current).capacity).store(capacity as u64, Ordering::Release) };
         Ok(Mailbox { session: session.to_string(), exchange, side, generation, current, taken: 0 })
@@ -123,9 +119,9 @@ impl Mailbox {
         Ok(())
     }
 
-    /// The newest `[u32 seq][frame]` message not yet taken, its frame copied out once; `None`
-    /// when nothing new is there.
-    fn read(&mut self) -> Result<Option<(u32, Vec<u8>)>, String> {
+    /// The newest `[u32 seq][frame]` message not yet taken, its frame copied out once by `take`;
+    /// `None` when nothing new is there.
+    fn read<T>(&mut self, take: impl Fn(&[u8]) -> T) -> Result<Option<(u32, T)>, String> {
         loop {
             let head = Head::of(&self.current);
             // SAFETY: header words of a live mapping.
@@ -156,7 +152,7 @@ impl Mailbox {
                     return Err("a mailbox message longer than its segment".into());
                 }
                 let message = std::slice::from_raw_parts(self.current.as_ptr().add(HEADER), len);
-                message.split_first_chunk::<4>().map(|(seq, frame)| (u32::from_le_bytes(*seq), frame.to_vec()))
+                message.split_first_chunk::<4>().map(|(seq, frame)| (u32::from_le_bytes(*seq), take(frame)))
             };
             // The copy must be complete before the sequence is checked again; an acquire load
             // alone orders only what follows it.
@@ -181,6 +177,15 @@ pub struct Exchange {
     line: Option<Line>,
     env: String,
     seq: u32,
+    /// The session's pool and this exchange's number, which names its child's pool there.
+    pool: Arc<Pool>,
+    number: u64,
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        self.pool.forget(self.number);
+    }
 }
 
 impl Exchange {
@@ -191,7 +196,7 @@ impl Exchange {
         let reply = Mailbox::make(hub.id(), exchange, 'a', 0, FIRST_CAPACITY)?;
         let host = link::Host::open()?;
         let env = format!("{};{exchange};{};{}", hub.id(), host.port(), host.token());
-        Ok(Exchange { request, reply, host, line: None, env, seq: 0 })
+        Ok(Exchange { request, reply, host, line: None, env, seq: 0, pool: hub.pool().clone(), number: exchange })
     }
 
     /// The value of [`ENV`] the child reads.
@@ -213,7 +218,7 @@ impl Exchange {
         // found gone before its answer is read, and the answer goes through first.
         let mut ended: Option<Result<String, std::io::Error>> = None;
         loop {
-            if let Some((_, frame)) = self.reply.read()?.filter(|(s, _)| *s == seq) {
+            if let Some((_, frame)) = self.reply.read(<[u8]>::to_vec)?.filter(|(s, _)| *s == seq) {
                 return Ok(frame);
             }
             match ended {
@@ -265,15 +270,25 @@ fn check(child: &mut goofi_supervisor::child::Child, by: Option<Instant>) -> Res
     }
 }
 
+/// A request as a child takes it: its number, and its bytes in memory the child may write.
+pub type Asked = (u32, Arc<dyn Memory>);
+
 /// The child's end of an [`Exchange`]: the newest request not yet answered, and its answer.
 pub struct Served {
     request: Mailbox,
     reply: Mailbox,
     line: Line,
     answered: Option<u32>,
+    pool: Arc<Pool>,
 }
 
 impl Served {
+    /// The child's frames in shared memory: how an array of a request is read, and one of an
+    /// answer sent.
+    pub fn pool(&self) -> &Arc<Pool> {
+        &self.pool
+    }
+
     /// The pair [`ENV`] names, connected and announced `READY`: from here on a request reaches it.
     pub fn open_from_env() -> Result<Served, String> {
         let value = std::env::var(ENV).map_err(|_| format!("{ENV} is not set: not started by goofi"))?;
@@ -287,19 +302,23 @@ impl Served {
         let reply = Mailbox::open(session, exchange, 'a', 0)?;
         let mut line = link::connect(port, token)?;
         line.ring(READY).map_err(|e| format!("the doorbell: {e}"))?;
-        Ok(Served { request, reply, line, answered: None })
+        Ok(Served { request, reply, line, answered: None, pool: Arc::new(Pool::of_child(session, exchange)) })
     }
 
     /// Wait for a request, up to `within` when given, then the newest one: latest wins, and the
     /// one already answered is not a request.
-    pub fn wait(&mut self, within: Option<Duration>) -> Result<Option<(u32, Vec<u8>)>, String> {
+    pub fn wait(&mut self, within: Option<Duration>) -> Result<Option<Asked>, String> {
         let deadline = within.map(|within| Instant::now() + within);
         loop {
-            if let Some(request) = self.request.read()?.filter(|(seq, _)| self.answered != Some(*seq)) {
+            let read = self.request.read(|frame| Arc::new(Loan::copy_of(frame)) as Arc<dyn Memory>)?;
+            if let Some(request) = read.filter(|(seq, _)| self.answered != Some(*seq)) {
+                self.pool.asked();
                 return Ok(Some(request));
             }
-            let rang = self.line.wait_until(deadline).map_err(|e| format!("the doorbell: {e}"))?;
-            if rang.is_empty() {
+            // An idle child still lets go of what it holds for a frame that does not come.
+            let trim = self.pool.trim();
+            let rang = self.line.wait_until(trim.map_or(deadline, |trim| Some(deadline.map_or(trim, |deadline| deadline.min(trim))))).map_err(|e| format!("the doorbell: {e}"))?;
+            if rang.is_empty() && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(None);
             }
         }
@@ -307,8 +326,17 @@ impl Served {
 
     pub fn answer(&mut self, seq: u32, reply: &[u8]) -> Result<(), String> {
         let seq_bytes = seq.to_le_bytes();
+        // Before the answer can be read: after it, the segments of this call's frames are free
+        // to hold the next ones.
+        self.pool.settle();
         self.reply.write(&[&seq_bytes[..], reply])?;
         self.answered = Some(seq);
         self.line.ring(ANSWERED).map_err(|e| format!("the doorbell: {e}"))
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.pool.close();
     }
 }

@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use pyo3::IntoPyObjectExt;
 
-use crate::data::{array_to_f32, dict_to_meta, frame_of, Data};
+use crate::data::{array_to_core, dict_to_meta, frame_of, Data};
 
 /// Apply the live params and the clock, then call `node.setup()`.
 pub fn run_setup(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups, now: f64) -> PyResult<()> {
@@ -215,23 +215,14 @@ fn value_to_core(
     if let Some(frame) = frame_of(py, &value, &mut meta)? {
         return Ok(frame);
     }
-    let (shape, bytes) = array_f32_bytes(py, &value, slot, warned)?;
-    let meta = meta.unwrap_or_else(|| match primary {
-        // `ascontiguousarray` is never rank 0, so a non-array primary's empty shape never matches.
-        Some(p) if p.shape() == shape.as_slice() => p.meta().clone(),
-        _ => Meta::new(),
-    });
-    CoreData::array_f32(shape, bytes, meta).map_err(pyo3::exceptions::PyValueError::new_err)
-}
-
-/// [`array_to_f32`] plus the deduped cast warning, which the `Data::new` path elides.
-fn array_f32_bytes(
-    py: Python<'_>,
-    arr: &Bound<'_, PyAny>,
-    slot: &str,
-    warned: &mut HashSet<SrcDtype>,
-) -> PyResult<(Vec<usize>, Vec<u8>)> {
-    let (src, shape, bytes) = array_to_f32(py, arr)?;
+    let (src, frame) = array_to_core(py, &value, |shape| {
+        meta.unwrap_or_else(|| match primary {
+            // `ascontiguousarray` is never rank 0, so a non-array primary's empty shape never matches.
+            Some(p) if p.shape() == shape => p.meta().clone(),
+            _ => Meta::new(),
+        })
+    })?;
+    // The deduped cast warning, which the `Data::new` path elides.
     warn_cast_once(warned, slot, src);
-    Ok((shape, bytes))
+    Ok(frame)
 }

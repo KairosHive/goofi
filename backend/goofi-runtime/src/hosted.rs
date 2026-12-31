@@ -83,6 +83,9 @@ impl Call for Spawned {
     fn needs_seed(&mut self) -> bool {
         self.live.is_none()
     }
+    fn carrier(&self) -> Arc<dyn goofi_core::Carrier> {
+        self.hub.pool().clone()
+    }
 
     /// One call to the child, spawning it first if need be; a child that failed is dropped so
     /// the next call starts a fresh one. A stop is the child's last call, then its end.
@@ -140,11 +143,11 @@ fn serve(artifact: &Path) -> Result<(), String> {
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
     // SAFETY: `load` matched the objects' build tag against the runtime library before handing it out.
     let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?.as_ref()) }?;
-    let mut raw = loaded.raw();
     let mut served = Served::open_from_env()?;
+    let mut raw = loaded.raw(served.pool().clone());
     loop {
         let Some((seq, body)) = served.wait(None)? else { continue };
-        let call = rpc::split_call(&body);
+        let call = rpc::split_call(body.bytes());
         let reply = match &call {
             Ok((now, request)) => raw.call(*now, &[request]).unwrap_or_else(|e| rpc::encode_error_response(&e)),
             Err(e) => rpc::encode_error_response(e),

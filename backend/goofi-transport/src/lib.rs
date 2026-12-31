@@ -13,6 +13,7 @@ pub mod door;
 pub mod exchange;
 mod link;
 pub mod names;
+pub mod pool;
 pub mod queue;
 mod shm;
 pub mod slot;
@@ -20,6 +21,7 @@ pub mod slot;
 pub use door::*;
 pub use exchange::*;
 pub use names::*;
+pub use pool::{Lease, Loan, Pool, SHARE_MIN};
 pub use queue::*;
 pub use slot::*;
 
@@ -35,6 +37,7 @@ pub struct Hub {
     queues: Mutex<HashMap<String, Weak<queue::Queue>>>,
     /// Exchanges opened so far: each names its own mailboxes.
     exchanges: AtomicU64,
+    pool: Arc<Pool>,
 }
 
 impl Hub {
@@ -45,7 +48,13 @@ impl Hub {
             doors: Mutex::new(HashMap::new()),
             queues: Mutex::new(HashMap::new()),
             exchanges: AtomicU64::new(0),
+            pool: Arc::new(Pool::of_session(session)),
         }
+    }
+
+    /// The session's frames in shared memory: how an array crosses to a child and back.
+    pub fn pool(&self) -> &Arc<Pool> {
+        &self.pool
     }
 
     /// The session every name of this hub belongs to.

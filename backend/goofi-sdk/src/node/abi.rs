@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use goofi_codec::rpc::{Emitted, Request};
 use goofi_codec::Out;
-use goofi_core::Data;
+use goofi_core::{Carrier, Data};
 use goofi_core::node::{ParamKey, Params};
 use indexmap::IndexMap;
 
@@ -20,6 +20,9 @@ pub use goofi_core::node::abi::{collect, Bytes, Segments, Write};
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub now: f64,
+    /// A `&dyn Carrier` of the host, for the call: how the request's arrays are read and the
+    /// reply's are sent.
+    pub carrier: *const c_void,
 }
 
 #[repr(C)]
@@ -91,12 +94,14 @@ pub unsafe extern "C" fn call(node: *mut c_void, ctx: Ctx, request: Segments, si
     let inst = &mut *(node as *mut Instance);
     inst.ctx.now = ctx.now;
     let request = request.as_slices();
+    // SAFETY: the host's carrier, alive for the call.
+    let carrier: &dyn Carrier = *(ctx.carrier as *const &dyn Carrier);
     let mut out = Sink { sink, write };
     // An encoder decides before its first byte, so a refused answer leaves the sink for the error.
-    let encoded = match catch_unwind(AssertUnwindSafe(|| answer(inst, &request))) {
+    let encoded = match catch_unwind(AssertUnwindSafe(|| answer(inst, &request, carrier))) {
         Ok(Err(e)) => Err(e),
         Err(p) => Err(goofi_core::node::panic_message(p)),
-        Ok(Ok(Answer::Done)) => goofi_codec::rpc::encode_response(&[], &[], &mut out).map_err(|e| e.to_string()),
+        Ok(Ok(Answer::Done)) => goofi_codec::rpc::encode_response(&[], &[], &mut out, carrier).map_err(|e| e.to_string()),
         Ok(Ok(Answer::Process { outputs, inputs, clears })) => {
             // An output that IS an input crosses as that input's name: the host still holds it.
             let emitted: Vec<(&str, Emitted<'_>)> = outputs
@@ -107,7 +112,7 @@ pub unsafe extern "C" fn call(node: *mut c_void, ctx: Ctx, request: Segments, si
                     None => (name, Emitted::Frame(d)),
                 })
                 .collect();
-            goofi_codec::rpc::encode_response(&emitted, &clears, &mut out).map_err(|e| e.to_string())
+            goofi_codec::rpc::encode_response(&emitted, &clears, &mut out, carrier).map_err(|e| e.to_string())
         }
         Ok(Ok(Answer::Options(options))) => {
             goofi_codec::rpc::encode_options_response(&options).map(|bytes| out.put(&bytes)).map_err(|e| e.to_string())
@@ -120,8 +125,9 @@ pub unsafe extern "C" fn call(node: *mut c_void, ctx: Ctx, request: Segments, si
 
 /// What one request asks of the node. The params cross once, on the setup, and then only as the
 /// one that moved.
-fn answer(inst: &mut Instance, request: &[&[u8]]) -> Result<Answer, String> {
-    match goofi_codec::rpc::decode_request(request)? {
+fn answer(inst: &mut Instance, request: &[&[u8]], carrier: &dyn Carrier) -> Result<Answer, String> {
+    let request: std::sync::Arc<dyn goofi_core::Memory> = std::sync::Arc::new(request.concat());
+    match goofi_codec::rpc::decode_request(&request, 0, carrier)? {
         Request::Setup { params } => {
             inst.params = params;
             inst.node.setup(&mut inst.ctx, &Params::new(&inst.params)).map_err(|e| e.0)?;

@@ -1,10 +1,17 @@
 //! `goofi.Data` — the Python view of `goofi_core::Data`.
 
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
+
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use goofi_core::view::Reducible;
-use goofi_core::{cast_to_f32, resolve_axis, Axes, Axis, Coord, Data as CoreData, Meta, MetaValue, SrcDtype, Value};
+use goofi_core::{cast_into, cast_to_f32, resolve_axis, Axes, Axis, Coord, Data as CoreData, Memory, Meta, MetaValue, SrcDtype, Value};
+
+/// A child's frames in shared memory, set when it starts to serve: where a long array a node
+/// makes is written. A process that serves no exchange has none, and writes every array on the heap.
+pub(crate) static POOL: OnceLock<Arc<goofi_transport::Pool>> = OnceLock::new();
 
 #[pyclass]
 pub struct Data {
@@ -44,14 +51,33 @@ impl Data {
         Ok(out)
     }
 
-    /// The array as a fresh numpy `<f4` array of the stored shape; a texture frame as its `Texture`.
+    /// The array as a numpy `<f4` array of the stored shape, over the frame's own samples; a
+    /// texture frame as its `Texture`.
     #[getter]
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self.inner.value() {
-            Value::Array(store) => numpy_f32(py, store.shape(), store.as_bytes()),
+            Value::Array(_) => array(py, &self.inner),
             Value::Texture(_) => Ok(Bound::new(py, crate::texture::Texture { frame: self.inner.clone() })?.into_any()),
             _ => Err(pyo3::exceptions::PyTypeError::new_err("Data is not an array")),
         }
+    }
+
+    /// Where numpy reads the samples, in place. An input of a call is the node's own to write: a
+    /// write never reaches the frame it was sent from. Any other frame is read-only.
+    #[getter(__array_interface__)]
+    fn array_interface<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let store = self.inner.as_array().map_err(pyo3::exceptions::PyAttributeError::new_err)?;
+        let (memory, at) = store.memory();
+        let (ptr, read_only) = match (&**memory as &dyn Any).downcast_ref::<goofi_transport::Loan>() {
+            Some(loan) => (loan.writable() as usize + at.start, false),
+            None => (store.as_bytes().as_ptr() as usize, true),
+        };
+        let interface = PyDict::new(py);
+        interface.set_item("shape", pyo3::types::PyTuple::new(py, store.shape())?)?;
+        interface.set_item("typestr", "<f4")?;
+        interface.set_item("data", (ptr, read_only))?;
+        interface.set_item("version", 3)?;
+        Ok(interface)
     }
 
     /// The meta as a Python dict (builtins present; channels nested).
@@ -109,24 +135,34 @@ pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, mut meta: Option
     if let Some(frame) = frame_of(py, v, &mut meta)? {
         return Ok(frame);
     }
-    let (_src, shape, bytes) = array_to_f32(py, v)?;
-    CoreData::array_f32(shape, bytes, meta.unwrap_or_default()).map_err(pyo3::exceptions::PyValueError::new_err)
+    array_to_core(py, v, |_| meta.unwrap_or_default()).map(|(_, frame)| frame)
 }
 
-/// `np.ascontiguousarray(array)` → `(source dtype, shape, f32 bytes)`, the one numpy→f32 funnel.
-pub(crate) fn array_to_f32(
-    py: Python<'_>,
-    array: &Bound<'_, PyAny>,
-) -> PyResult<(SrcDtype, Vec<usize>, Vec<u8>)> {
-    let np = py.import("numpy")?;
-    let arr = np.getattr("ascontiguousarray")?.call1((array,))?;
-    let dtype_str: String = arr.getattr("dtype")?.getattr("str")?.extract()?;
-    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
-    let raw: Vec<u8> = arr.call_method0("tobytes")?.extract()?;
-    let src = SrcDtype::from_numpy_typestr(&dtype_str)
-        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("unsupported dtype {dtype_str}")))?;
-    let bytes = cast_to_f32(src, &raw).map_err(pyo3::exceptions::PyValueError::new_err)?;
-    Ok((src, shape, bytes))
+/// `np.ascontiguousarray(array)` as an f32 frame with the meta `meta` gives its shape, and the
+/// dtype it had: the one numpy→f32 funnel. The samples are read where numpy holds them and
+/// written once: into a segment of the child's pool when they are long enough to cross in one.
+pub(crate) fn array_to_core(py: Python<'_>, array: &Bound<'_, PyAny>, meta: impl FnOnce(&[usize]) -> Meta) -> PyResult<(SrcDtype, CoreData)> {
+    let refused = pyo3::exceptions::PyValueError::new_err;
+    let arr = py.import("numpy")?.getattr("ascontiguousarray")?.call1((array,))?;
+    let interface = arr.getattr("__array_interface__")?;
+    let dtype_str: String = interface.get_item("typestr")?.extract()?;
+    let shape: Vec<usize> = interface.get_item("shape")?.extract()?;
+    let (ptr, _): (usize, bool) = interface.get_item("data")?.extract()?;
+    let src = SrcDtype::from_numpy_typestr(&dtype_str).ok_or_else(|| refused(format!("unsupported dtype {dtype_str}")))?;
+    let count = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or_else(|| refused("array element count overflows usize".into()))?;
+    // SAFETY: the bytes of a contiguous array that `arr` keeps for this call; none are read of an empty one.
+    let raw = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(ptr as *const u8, count * src.itemsize()) } };
+    let len = count * 4;
+    let lease = POOL.get().filter(|_| len >= goofi_transport::SHARE_MIN).and_then(|pool| pool.lease(len).ok());
+    let memory: Arc<dyn Memory> = match lease {
+        Some(mut lease) => {
+            cast_into(src, raw, &mut lease.bytes_mut()[..len]).map_err(refused)?;
+            lease.share()
+        }
+        None => Arc::new(cast_to_f32(src, raw).map_err(refused)?),
+    };
+    let meta = meta(&shape);
+    CoreData::array_shared(shape, memory, 0..len, meta).map(|frame| (src, frame)).map_err(refused)
 }
 
 /// Build a `Meta` from a Python dict; `channels` (a `{dimN: [...]}` dict) maps to `Axes`.
@@ -201,8 +237,7 @@ fn axes_to_dict<'py>(py: Python<'py>, axes: &Axes) -> PyResult<Bound<'py, PyDict
     Ok(d)
 }
 
-/// `bytes` as a fresh numpy `<f4` array of `shape`.
-pub fn numpy_f32<'py>(py: Python<'py>, shape: &[usize], bytes: &[u8]) -> PyResult<Bound<'py, PyAny>> {
-    let flat = py.import("numpy")?.getattr("frombuffer")?.call1((PyBytes::new(py, bytes), "<f4"))?;
-    flat.call_method1("reshape", (shape.to_vec(),))
+/// An array frame as a numpy `<f4` array over its own samples, which the array keeps.
+pub fn array<'py>(py: Python<'py>, frame: &CoreData) -> PyResult<Bound<'py, PyAny>> {
+    py.import("numpy")?.getattr("asarray")?.call1((Py::new(py, Data { inner: frame.clone() })?,))
 }

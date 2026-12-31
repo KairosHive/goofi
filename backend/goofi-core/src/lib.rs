@@ -132,19 +132,26 @@ pub fn fresh_name(prefix: &str, start: usize, taken: impl Fn(&str) -> bool) -> S
 
 /// Reinterpret a foreign little-endian buffer as f32 LE bytes.
 pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = vec![0; bytes.len() / src.itemsize() * 4];
+    cast_into(src, bytes, &mut out)?;
+    Ok(out)
+}
+
+/// [`cast_to_f32`] into `out`, which holds four bytes for each value of `bytes`: the one pass
+/// that brings foreign samples into a frame's own memory.
+pub fn cast_into(src: SrcDtype, bytes: &[u8], out: &mut [u8]) -> Result<(), String> {
     let sz = src.itemsize();
-    if !bytes.len().is_multiple_of(sz) {
+    if !bytes.len().is_multiple_of(sz) || out.len() != bytes.len() / sz * 4 {
         return Err(format!("invalid Data: buffer length {} is not a multiple of {sz}-byte {src:?}", bytes.len()));
     }
     if src == SrcDtype::F32 {
-        return Ok(bytes.to_vec());
+        out.copy_from_slice(bytes);
+        return Ok(());
     }
-    let n = bytes.len() / sz;
-    let mut out = Vec::with_capacity(n * 4);
-    for i in 0..n {
-        out.extend_from_slice(&src.read_f32(bytes, i).to_le_bytes());
+    for (i, value) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *value = src.read_f32(bytes, i).to_le_bytes();
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Warn once per source dtype that `slot`'s output was cast to f32.
@@ -159,26 +166,79 @@ pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &s
     );
 }
 
-/// A row-major, contiguous f32 LE array, a RANGE of an `Arc`-shared buffer: fan-out is a
+/// The memory an array's samples lie in: the heap's, or what `goofi_transport` maps.
+pub trait Memory: std::any::Any + Send + Sync {
+    fn bytes(&self) -> &[u8];
+}
+
+impl Memory for Vec<u8> {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+/// Where a sender says an array's samples lie, for the receiver of a [`Carrier`] to open.
+pub type Place = [u8; 24];
+
+/// How an array crosses a boundary without its samples: the sender says where they lie, and
+/// the receiver reads them there. `goofi_transport` decides which arrays, by who reads them
+/// and how long they are.
+pub trait Carrier: Send + Sync {
+    /// Where `store`'s samples lie for the receiver; `None` to send the samples themselves.
+    fn place(&self, store: &ArrayStore) -> Option<Place>;
+    /// The memory a sender placed `len` bytes of samples in, and where in it they start.
+    fn open(&self, place: &Place, len: usize) -> Result<(Arc<dyn Memory>, usize), String>;
+}
+
+/// The boundary with no memory in common, a file or a socket: every sample is sent.
+pub struct Copied;
+
+impl Carrier for Copied {
+    fn place(&self, _: &ArrayStore) -> Option<Place> {
+        None
+    }
+    fn open(&self, _: &Place, _: usize) -> Result<(Arc<dyn Memory>, usize), String> {
+        Err("a frame that names shared memory, read where there is none".into())
+    }
+}
+
+/// A row-major, contiguous f32 LE array, a RANGE of `Arc`-shared memory: fan-out is a
 /// refcount bump, numpy aliases it, and a frame decoded off a wire views the bytes it arrived in.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ArrayStore {
     shape: Vec<usize>,
-    buf: Arc<Vec<u8>>, // f32 LE; a `Vec` so a built buffer moves in uncopied
+    buf: Arc<dyn Memory>, // f32 LE
     samples: std::ops::Range<usize>, // `samples.len() == nelem * 4`
+    /// The same samples where another process maps them, or `None` when no such memory was to
+    /// be had: made by the first boundary that sends them so, and read by every later one.
+    twin: std::sync::OnceLock<Option<Arc<dyn Memory>>>,
+}
+
+impl std::fmt::Debug for ArrayStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ArrayStore {{ shape: {:?}, bytes: {} }}", self.shape, self.samples.len())
+    }
 }
 
 impl ArrayStore {
     /// The samples at `samples` of `buf`, the rest of which is the wire around them: the caller
     /// guarantees the range is within `buf` and `samples.len() == nelem * 4`.
-    pub fn view(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>) -> ArrayStore {
-        ArrayStore { shape, buf, samples }
+    pub fn view(shape: Vec<usize>, buf: Arc<dyn Memory>, samples: std::ops::Range<usize>) -> ArrayStore {
+        ArrayStore { shape, buf, samples, twin: std::sync::OnceLock::new() }
+    }
+    /// The memory the samples lie in, and where in it.
+    pub fn memory(&self) -> (&Arc<dyn Memory>, std::ops::Range<usize>) {
+        (&self.buf, self.samples.clone())
+    }
+    /// The samples in memory another process maps: `make`s, the first time it is asked.
+    pub fn twin(&self, make: impl FnOnce() -> Option<Arc<dyn Memory>>) -> Option<&Arc<dyn Memory>> {
+        self.twin.get_or_init(make).as_ref()
     }
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[self.samples.clone()]
+        &self.buf.bytes()[self.samples.clone()]
     }
     /// The samples, each a little-endian f32.
     pub fn values(&self) -> impl Iterator<Item = f32> + '_ {
@@ -632,7 +692,7 @@ impl Data {
 
     /// An f32 array `Data` over the `samples` range of a shared buffer, validated as
     /// [`Data::array_f32`] is: what a decoder builds so a frame keeps the bytes it arrived in.
-    pub fn array_shared(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data, String> {
+    pub fn array_shared(shape: Vec<usize>, buf: Arc<dyn Memory>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data, String> {
         // Checked: a garbled shape could otherwise wrap `expect` down onto a short buffer.
         let nelem: usize = shape
             .iter()
@@ -641,7 +701,7 @@ impl Data {
         let expect = nelem
             .checked_mul(4) // f32 itemsize
             .ok_or("invalid Data: array byte length overflows usize")?;
-        if samples.len() != expect || samples.end > buf.len() {
+        if samples.len() != expect || samples.end > buf.bytes().len() {
             return Err(format!("invalid Data: buffer length {} != nelem {nelem} * 4 = {expect}", samples.len()));
         }
 

@@ -151,3 +151,156 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
     assert!(!stale.exists(), "the sweep takes a profile's old artifacts");
     assert!(shipped.exists(), "a distribution written into `target` keeps its `build`");
 }
+
+/// Frames in shared memory: what crosses to a child as the place it lies in, and back.
+mod shared_frames {
+    use goofi_core::node::ParamGroups;
+    use goofi_core::{Data, Meta};
+    use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
+    use goofi_tests::f32s;
+
+    /// One at a time: each reads what the session's segments hold between its own calls.
+    static ALONE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
+
+    /// How many values a frame has for each way it crosses to a child: in the message; in a
+    /// segment the child copies it out of; in a segment the child reads through a view of its own.
+    const SIZES: [usize; 3] = [3, 10_000, 100_000];
+    /// The two that cross in a segment.
+    const SHARED: [usize; 2] = [SIZES[1], SIZES[2]];
+    const LONG: usize = SIZES[2];
+
+    fn frame(len: usize, value: f32) -> Data {
+        let bytes: Vec<u8> = (0..len).flat_map(|i| (value + (i % 7) as f32).to_le_bytes()).collect();
+        Data::array_f32(vec![len], bytes, Meta::new()).unwrap()
+    }
+
+    /// A Python node in a child of the node environment's interpreter, running `process`.
+    fn child(process: &str) -> RemoteNode {
+        goofi_tests::walled_home();
+        let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python_gil()).expect("the node environment");
+        let source = format!(
+            "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{'data': goofi.DataType.ARRAY}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, data):\n{process}\n"
+        );
+        RemoteNode::new(subproc_in(goofi_tests::hub(), python.display().to_string(), source, Vec::new()), vec![("data", false)])
+    }
+
+    fn run(node: &mut RemoteNode, input: &Data) -> Data {
+        let (result, out) = goofi_tests::run_once(node, &[("data", Some(input.clone()))], &Default::default(), &ParamGroups::new());
+        result.expect("the node ran");
+        out.expect("an output")
+    }
+
+    /// How many segments of the session the pool `pool` has made. Linux lists them; no other
+    /// system does.
+    fn segments(pool: u64) -> Option<usize> {
+        let prefix = format!("{}{pool:x}p", goofi_supervisor::session::shm_prefix(&goofi_tests::session_id()));
+        let names = std::fs::read_dir("/dev/shm").ok()?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+        Some(names.filter(|name| name.starts_with(&prefix)).count())
+    }
+
+    #[test]
+    fn a_node_writes_its_input_and_the_frame_it_was_sent_from_is_unchanged() {
+        let _alone = ALONE.lock();
+        let mut node = child("        x = data.data\n        x *= 2\n        return {'out': x}");
+        for len in SIZES {
+            let input = frame(len, 1.0);
+            let before = f32s(&input);
+            let out = run(&mut node, &input);
+            assert_eq!(f32s(&out), before.iter().map(|v| v * 2.0).collect::<Vec<_>>(), "the node's write is in its output ({len} values)");
+            assert_eq!(f32s(&input), before, "and not in the frame it was sent from ({len} values)");
+            // The same frame again: its copy in shared memory is the one the first call read.
+            assert_eq!(f32s(&run(&mut node, &input)), f32s(&out), "the second read of one frame ({len} values)");
+        }
+    }
+
+    #[test]
+    fn an_input_a_node_keeps_is_its_own_after_the_call() {
+        let _alone = ALONE.lock();
+        // Each call answers the input of the call before it. Each frame is gone before the next
+        // is made, so the next lies in the segment the kept one was read from.
+        for len in SHARED {
+            let mut node = child("        kept, self.kept = self.kept, data.data\n        return {'out': data.data if kept is None else kept}");
+            let mut last = None;
+            for round in 0..6 {
+                let input = frame(len, round as f32 * 10.0);
+                let out = run(&mut node, &input);
+                assert_eq!(f32s(&out), last.unwrap_or_else(|| f32s(&input)), "round {round} answers the frame of the round before ({len} values)");
+                last = Some(f32s(&input));
+            }
+        }
+    }
+
+    #[test]
+    fn a_node_answers_the_frame_object_it_was_given_as_it_left_it() {
+        let _alone = ALONE.lock();
+        let mut untouched = child("        return {'out': data}");
+        let mut written = child("        data.data[0] = -5\n        return {'out': data}");
+        for len in SIZES {
+            let input = frame(len, 4.0);
+            assert_eq!(f32s(&run(&mut untouched, &input)), f32s(&input), "a frame handed back as it came ({len} values)");
+            let mut expected = f32s(&input);
+            expected[0] = -5.0;
+            assert_eq!(f32s(&run(&mut written, &input)), expected, "a frame written in place and handed back ({len} values)");
+            assert_eq!(f32s(&input)[0], 4.0, "the sender's frame ({len} values)");
+        }
+    }
+
+    #[test]
+    fn one_child_reads_the_frame_another_made() {
+        let _alone = ALONE.lock();
+        let mut first = child("        return {'out': data.data + 1}");
+        let mut second = child("        return {'out': data.data.astype(np.float64) * 3}");
+        for len in SHARED {
+            for round in 0..10 {
+                let input = frame(len, round as f32);
+                let between = run(&mut first, &input);
+                let out = run(&mut second, &between);
+                assert_eq!(f32s(&out), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "round {round} ({len} values)");
+            }
+        }
+        // The first is gone: the frame it made is still the session's to read and to send on.
+        let input = frame(LONG, 5.0);
+        let between = run(&mut first, &input);
+        drop(first);
+        assert_eq!(f32s(&run(&mut second, &between)), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "a frame whose maker is gone");
+    }
+
+    #[test]
+    fn a_pool_writes_a_frame_into_a_segment_nobody_holds_and_lets_an_idle_one_go() {
+        goofi_tests::walled_home();
+        // A pool of its own, under a number no exchange of this run reaches.
+        const OWN: u64 = 0xf_ffff;
+        let pool = goofi_transport::Pool::of_child(&goofi_tests::session_id(), OWN);
+        let at = |lease: &mut goofi_transport::Lease| lease.bytes_mut().as_ptr() as usize;
+
+        let mut first = pool.lease(400_000).expect("a segment");
+        let first_at = at(&mut first);
+        let held = first.share();
+        let mut second = pool.lease(400_000).expect("a second segment");
+        let second_at = at(&mut second);
+        assert_ne!(second_at, first_at, "a segment somebody holds is not written again");
+        drop((held, second));
+        // Both are free: the next two frames of the size take them, and no third is made.
+        let (mut a, mut b) = (pool.lease(300_000).expect("a segment"), pool.lease(300_000).expect("a segment"));
+        let mut taken = [at(&mut a), at(&mut b)];
+        taken.sort();
+        let mut free = [first_at, second_at];
+        free.sort();
+        assert_eq!(taken, free, "a free segment is written again");
+        drop((a, b));
+        // A frame of at most half the size takes a smaller segment, and the large ones go idle.
+        let mut small = pool.lease(100_000).expect("a smaller segment");
+        assert!((100_000..200_000).contains(&small.bytes_mut().len()), "a segment of the frame's own size");
+        if segments(OWN).is_some() {
+            assert_eq!(segments(OWN), Some(3));
+            goofi_tests::until("the two idle segments to go", || {
+                pool.trim();
+                (segments(OWN) == Some(1)).then_some(())
+            });
+        }
+        drop((small, pool));
+        if segments(OWN).is_some() {
+            assert_eq!(segments(OWN), Some(0), "a pool's segments go with it");
+        }
+    }
+}
