@@ -9,7 +9,7 @@ here on the CPU.
 
 | node | reads | gives | from the lab | runs |
 |---|---|---|---|---|
-| `AdaptiveMask` | a picture, and optionally a few words, a texture, a field, a region, a base mask | a mask, a preview, a status | `masks.py`, `segment.py` | inside goofi, its prompts in one shared worker |
+| `AdaptiveMask` | a picture, and optionally a texture, a field, a region, a base mask | a mask, a preview, a status | `masks.py` | inside goofi |
 | `PromptMask` | a picture and a few words | a mask, a field, a preview, a status | `segment.py` | own process, torch |
 | `TextureTransfer` | a picture, a texture, and optionally a mask | the picture rebuilt from the texture's pixels (blend, guided, flow) | `composite.py` | inside goofi |
 | `MaterialSpace` | a space file, and optionally a place | photographs, one photograph, their weights, a place vector | `ip_space.py`, `flights.py` | inside goofi |
@@ -74,7 +74,7 @@ One mask layer. `mask/by` picks what the layer is cut by.
 
 | by | its menu | what is taken |
 |---|---|---|
-| segmentation | prompt, region | a model's cut-out of the words in `prompt`, or of a cut wired into `region` |
+| segmentation | | a model's cut-out of a thing, wired into `region` |
 | picture | light, shadow, edges, flat, saturation, colour | statistics of the picture's own pixels |
 | field | | any wired map, its highest values first |
 | texture | light, dark | the wired `texture`'s luminance, laid over the frame |
@@ -86,19 +86,16 @@ picture's contours, `noise` frays it, `grow` moves it. One node's `mask` into th
 with `combine` (and, or, but not) chains layers, and `fade` grades the result across its own extent.
 `transition` glides any change of setting over that many seconds.
 
-By `prompt`, Grounding DINO and SAM 2.1 (`sam 2`) or CLIPSeg (`clipseg`) cut out what the words
-name. The prompt goes to one worker process shared by every AdaptiveMask in goofi,
-`prompt_mask.py --serve` in goofi's GIL Python. The first prompt starts it and the model loads by
-itself while the status reads "loading" (about 20 s for CLIPSeg, 20 to 60 s for SAM 2). The worker
-commits about 1.8 GB with CLIPSeg on the CPU and about 6 GB with SAM 2 on CUDA, once for all masks.
-It leaves when goofi closes or after ten minutes without a prompt, and logs to
-`.goofi/plugin-data/texture/prompt-worker.log`.
+By segmentation, the layer is a cut-out that comes down the `region` wire: `PromptMask.mask` for
+what a few words name, or goofi's `Segment` for a person. The node only reshapes the edge of the
+cut, or keeps it as it came with `keep_edge`. One PromptMask can feed any number of AdaptiveMask
+nodes.
 
 ## PromptMask
 
-The same prompt models as a node of their own, with the model's soft map as `field` beside the
-mask. It takes a process of its own, so a prompt inside AdaptiveMask is the lighter way to cut
-several things.
+The prompt models as a node: Grounding DINO and SAM 2.1 (`sam 2`) or CLIPSeg (`clipseg`) cut out
+what the words in `prompt` name, with the model's soft map as `field` beside the mask. Each
+PromptMask takes a process of its own, and its model loads on the node's first frame.
 
 ## TextureTransfer
 
@@ -239,9 +236,10 @@ The picture and the material are `ImageFile` nodes, or `graphics:Camera` through
    and through `graphics:SignalIn` into `Shade.height` and `Composite.b`, material through SignalIn
    into `Shade.input`, Shade on relief into `Composite.a`, `AdaptiveMask.mask` through SignalIn
    (colormap gray) into `Composite.mask`, and an LFO on `shade/angle`.
-2. What the words name. An AdaptiveMask on segmentation, prompt, with `leaf` in `prompt`, and its
-   mask into `TextureTransfer.mask` or Composite's. A second AdaptiveMask on shadow with combine set
-   to but not, its `base` from the first, takes the leaves' shadowed undersides out.
+2. What the words name. A PromptMask with `leaf` in `prompt`, its `mask` into the `region` of an
+   AdaptiveMask on segmentation, and that mask into `TextureTransfer.mask` or Composite's. A second
+   AdaptiveMask on shadow with combine set to but not, its `base` from the first, takes the leaves'
+   shadowed undersides out.
 3. The archive as the material. `MaterialSpace.picture` into `TextureTransfer.texture`, and a slow
    LFO on `walk/at` (tour) or band powers on `walk/axes` (near) changes which photograph is laid in.
 4. The material the camera is looking at. Camera through GraphicsIn into a MaterialEncoder, its
@@ -261,7 +259,7 @@ AdaptiveMask, MaterialSpace and Composite together, steered by EEG.
 
 ## Measured
 
-Against the lab's own code at its 384 px reference frame (`tests/`), on synthetic pictures.
+Against the lab's own code at its 384 px reference frame, on synthetic pictures.
 
 | node | check | result |
 |---|---|---|
@@ -271,7 +269,6 @@ Against the lab's own code at its 384 px reference frame (`tests/`), on syntheti
 | TextureTransfer | blend, guided, flow against `composite.py` | mean gap below 0.0001 |
 | PromptMask | SAM 2's cut of a drawn disc against the disc | 99.7% of pixels |
 | PromptMask | its mask into AdaptiveMask's region | 99.9% of pixels kept |
-| AdaptiveMask | two prompted masks in goofi's free-threaded Python, clipseg on the CPU | one worker, 1.8 GB, ready in 20 s, the disc on 98.8% of pixels |
 | MaterialSpace | tour of 6 against the lab's `flights.photographs` | the same 6 photographs |
 | MaterialSpace | a photograph of the set placed by MaterialEncoder | found first, weight 0.90 to 0.999 |
 | SpaceDraw | three archive stops and a place between two | four distinct drawings, mean gap 0.16 between stops |
@@ -295,30 +292,6 @@ each time, as from a camera.
 First uses load models once per node, about 20 s for SAM 2 and Grounding DINO, and 78 s for
 SpaceDraw's pipeline.
 
-## Tests
-
-Run from this folder with goofi's runtime interpreter, which has the `goofi` module.
-
-```powershell
-$py = "$env:LOCALAPPDATA\goofi\3.0.0\python\gil\Scripts\python.exe"
-& $py tests/test_adaptive_mask.py
-& $py tests/test_texture_transfer.py
-& $py tests/test_material_map.py
-& $py tests/test_prompt_mask.py
-& $py tests/test_material_space.py FOLDER_OF_PHOTOGRAPHS
-& $py tests/look_mask.py PICTURE TEXTURE SHEET.png
-& "$env:LOCALAPPDATA\goofi\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
-```
-
-`test_prompt_worker.py` runs in goofi's free-threaded Python, where AdaptiveMask runs. Without
-`clipseg cpu` it loads SAM 2 on the GPU, which commits about 6 GB more.
-
-`tests/harness.py` runs a node file as goofi does, its declaration read by `goofi.introspect` and
-its params set as goofi sets them. The parity tests import the lab from a clone of
-`antoinebellemare/latent-lab` beside goofi's (`../latent-lab`), or from the folder the `LATENT_LAB`
-environment variable names. goofi's node scan reads only this folder's top level, so `tests/` adds
-no nodes.
-
 ## Limitations
 
 - Grounding DINO scores things a picture lacks as high as things it holds. On archive photographs
@@ -328,9 +301,6 @@ no nodes.
 - A live picture through SAM 2 runs at about 10 frames a second on this GPU, with Grounding DINO's
   own pass (160 to 210 ms) the slowest part. It runs as many small kernels, so half precision gave
   it no speed.
-- The prompt worker answers one request at a time. While it loads a second model (clipseg after sam
-  2), the masks already cutting wait for that load, 20 to 60 s on an idle machine and several
-  minutes on one whose CPU is saturated.
 - AdaptiveMask and TextureTransfer run on the CPU, 48 to 128 ms a frame at 512 px.
 - The lab's other AI mask sources (person, subject, body part, objects clicked, intrinsic light and
   colour) are absent. A wired `region` takes goofi's own `Segment` output in their place.

@@ -1,492 +1,61 @@
 /* goofi
-{
-  "doc": "Nested fBm pigments and layered refractive pools.\nChoose fBm or refractive pools. Nine palettes use the internal warp fields for secondary pigments and iridescent color. Pool brush controls create a moving ripple; optics controls depth, refraction, dispersion, absorption and lighting. Refraction is a layered screen-space approximation.\nFractal selects noise basis, octave spacing and folds. Geometry stretches, twists or mirrors the domain. Warping controls the two displacement scales and directions. Structure adds terraces and marble bands. These shape controls also feed the refractive pool.",
-  "tags": [
-    "image",
-    "generator"
-  ],
+{ "doc": "Nested fBm pigments and layered refractive pools.\nChoose fBm or refractive pools. Nine palettes use the internal warp fields for secondary pigments and iridescent color. Pool brush controls create a moving ripple; optics controls depth, refraction, dispersion, absorption and lighting. Refraction is a layered screen-space approximation.\nFractal selects noise basis, octave spacing and folds. Geometry stretches, twists or mirrors the domain. Warping controls the two displacement scales and directions. Structure adds terraces and marble bands. These shape controls also feed the refractive pool.",
+  "tags": ["image", "generator"],
   "params": [
-    {
-      "group": "interaction",
-      "name": "mode",
-      "kind": "str",
-      "default": "fbm",
-      "options": [
-        "fbm",
-        "refractive pools"
-      ]
-    },
-    {
-      "group": "brush",
-      "name": "brush_x",
-      "kind": "num",
-      "default": 0.5,
-      "min": 0,
-      "max": 1,
-      "doc": "Horizontal brush position, normalized."
-    },
-    {
-      "group": "brush",
-      "name": "brush_y",
-      "kind": "num",
-      "default": 0.5,
-      "min": 0,
-      "max": 1,
-      "doc": "Vertical brush position, normalized."
-    },
-    {
-      "group": "brush",
-      "name": "inject",
-      "kind": "num",
-      "default": 0.65,
-      "min": 0,
-      "max": 1,
-      "doc": "Strength of the local ripple in refractive pools."
-    },
-    {
-      "group": "brush",
-      "name": "erase",
-      "kind": "num",
-      "default": 0,
-      "min": 0,
-      "max": 1,
-      "doc": "Suppresses the local ripple; 1 fully suppresses it."
-    },
-    {
-      "group": "brush",
-      "name": "auto_orbit",
-      "kind": "num",
-      "default": 0.6,
-      "min": 0,
-      "max": 1,
-      "doc": "Amount of automatic ripple motion; zero uses the manual brush position."
-    },
-    {
-      "group": "optics",
-      "name": "depth",
-      "kind": "num",
-      "default": 1.2,
-      "min": 0,
-      "max": 4,
-      "doc": "Optical thickness of the pigment layers."
-    },
-    {
-      "group": "optics",
-      "name": "refraction",
-      "kind": "num",
-      "default": 0.8,
-      "min": 0,
-      "max": 2,
-      "doc": "Screen-space bending of submerged pigment layers."
-    },
-    {
-      "group": "optics",
-      "name": "dispersion",
-      "kind": "num",
-      "default": 0.3,
-      "min": 0,
-      "max": 1,
-      "doc": "Red/blue separation of refracted samples."
-    },
-    {
-      "group": "optics",
-      "name": "absorption",
-      "kind": "num",
-      "default": 0.65,
-      "min": 0,
-      "max": 2,
-      "doc": "Depth-dependent colored attenuation."
-    },
-    {
-      "group": "optics",
-      "name": "relief",
-      "kind": "num",
-      "default": 0.65,
-      "min": 0,
-      "max": 2,
-      "doc": "Surface-normal strength."
-    },
-    {
-      "group": "optics",
-      "name": "light_x",
-      "kind": "num",
-      "default": -0.45,
-      "min": -1,
-      "max": 1,
-      "doc": "Horizontal light direction."
-    },
-    {
-      "group": "optics",
-      "name": "light_y",
-      "kind": "num",
-      "default": 0.55,
-      "min": -1,
-      "max": 1,
-      "doc": "Vertical light direction."
-    },
-    {
-      "group": "fractal",
-      "name": "scale",
-      "kind": "num",
-      "default": 3.2,
-      "min": 0.5,
-      "max": 10
-    },
-    {
-      "group": "fractal",
-      "name": "octaves",
-      "kind": "num", "int": true,
-      "default": 6,
-      "min": 1,
-      "max": 8
-    },
-    {
-      "group": "fractal",
-      "name": "roughness",
-      "kind": "num",
-      "default": 0.5,
-      "min": 0.15,
-      "max": 0.8
-    },
-    {
-      "group": "fractal",
-      "name": "warp",
-      "kind": "num",
-      "default": 4,
-      "min": 0,
-      "max": 8
-    },
-    {
-      "group": "fractal",
-      "name": "stages",
-      "kind": "num", "int": true,
-      "default": 2,
-      "min": 0,
-      "max": 2
-    },
-    {
-      "group": "fractal",
-      "name": "seed",
-      "kind": "num",
-      "default": 0,
-      "min": 0,
-      "max": 100
-    },
-    {
-      "group": "motion",
-      "name": "speed",
-      "kind": "num",
-      "default": 0.22,
-      "min": -1,
-      "max": 1
-    },
-    {
-      "group": "motion",
-      "name": "time_warp",
-      "kind": "num",
-      "default": 0.65,
-      "min": 0,
-      "max": 2
-    },
-    {
-      "group": "color",
-      "name": "palette",
-      "kind": "str",
-      "default": "mineral",
-      "options": [
-        "mineral",
-        "ember",
-        "ink",
-        "monochrome",
-        "opalescent",
-        "oxidized copper",
-        "bioluminescent",
-        "petroleum",
-        "orchid"
-      ]
-    },
-    {
-      "group": "color",
-      "name": "veins",
-      "kind": "num",
-      "default": 0.35,
-      "min": 0,
-      "max": 1
-    },
-    {
-      "group": "color",
-      "name": "contrast",
-      "kind": "num",
-      "default": 1.25,
-      "min": 0.5,
-      "max": 2.5
-    },
-    {
-      "group": "color",
-      "name": "exposure",
-      "kind": "num",
-      "default": 1.1,
-      "min": 0.25,
-      "max": 2.5
-    },
-    {
-      "group": "color",
-      "name": "complexity",
-      "kind": "num",
-      "default": 0.7,
-      "min": 0,
-      "max": 1
-    },
-    {
-      "group": "color",
-      "name": "palette_shift",
-      "kind": "num",
-      "default": 0,
-      "min": -1,
-      "max": 1
-    },
-    {
-      "group": "color",
-      "name": "color_spread",
-      "kind": "num",
-      "default": 1.35,
-      "min": 0.25,
-      "max": 3
-    },
-    {
-      "group": "color",
-      "name": "iridescence",
-      "kind": "num",
-      "default": 0.25,
-      "min": 0,
-      "max": 1
-    },
-    {
-      "group": "color",
-      "name": "saturation",
-      "kind": "num",
-      "default": 1.05,
-      "min": 0,
-      "max": 2
-    },
-    {
-      "group": "fractal",
-      "name": "noise_basis",
-      "kind": "str",
-      "default": "value",
-      "options": [
-        "value",
-        "gradient",
-        "cells"
-      ],
-      "doc": "Smooth value noise, directional gradient noise, or cellular distances."
-    },
-    {
-      "group": "fractal",
-      "name": "fold",
-      "kind": "str",
-      "default": "plain",
-      "options": [
-        "plain",
-        "ridged",
-        "billow"
-      ],
-      "doc": "Fold each octave into crests or rounded cloud lobes."
-    },
-    {
-      "group": "fractal",
-      "name": "fold_mix",
-      "kind": "num",
-      "default": 1,
-      "min": 0,
-      "max": 1,
-      "doc": "Strength of ridged or billow folding; plain ignores this."
-    },
-    {
-      "group": "fractal",
-      "name": "lacunarity",
-      "kind": "num",
-      "default": 2.03,
-      "min": 1.1,
-      "max": 3.5,
-      "doc": "Frequency multiplier between octaves."
-    },
-    {
-      "group": "fractal",
-      "name": "octave_angle",
-      "kind": "num",
-      "default": 36.869898,
-      "min": -180,
-      "max": 180,
-      "doc": "Rotation between noise octaves in degrees."
-    },
-    {
-      "group": "geometry",
-      "name": "rotation",
-      "kind": "num",
-      "default": 0,
-      "min": -180,
-      "max": 180,
-      "doc": "Rotate the entire domain in degrees."
-    },
-    {
-      "group": "geometry",
-      "name": "stretch",
-      "kind": "num",
-      "default": 0,
-      "min": -3,
-      "max": 3,
-      "doc": "Directional stretch in powers of two; zero is isotropic."
-    },
-    {
-      "group": "geometry",
-      "name": "twist",
-      "kind": "num",
-      "default": 0,
-      "min": -4,
-      "max": 4,
-      "doc": "Radius-dependent rotation for spirals and whorls."
-    },
-    {
-      "group": "geometry",
-      "name": "pan_x",
-      "kind": "num",
-      "default": 0,
-      "min": -10,
-      "max": 10,
-      "doc": "Horizontal travel through the noise domain."
-    },
-    {
-      "group": "geometry",
-      "name": "pan_y",
-      "kind": "num",
-      "default": 0,
-      "min": -10,
-      "max": 10,
-      "doc": "Vertical travel through the noise domain."
-    },
-    {
-      "group": "geometry",
-      "name": "symmetry",
-      "kind": "num", "int": true,
-      "default": 0,
-      "min": 0,
-      "max": 12,
-      "doc": "Zero disables folding; 2 to 12 makes mirrored radial sectors."
-    },
-    {
-      "group": "warping",
-      "name": "warp_scale",
-      "kind": "num",
-      "default": 1,
-      "min": 0.15,
-      "max": 4,
-      "doc": "Spatial scale of the first displacement field."
-    },
-    {
-      "group": "warping",
-      "name": "second_scale",
-      "kind": "num",
-      "default": 1,
-      "min": 0.15,
-      "max": 4,
-      "doc": "Spatial scale of the second displacement field."
-    },
-    {
-      "group": "warping",
-      "name": "second_gain",
-      "kind": "num",
-      "default": 1,
-      "min": 0,
-      "max": 2,
-      "doc": "Strength of the final displacement relative to warp."
-    },
-    {
-      "group": "warping",
-      "name": "warp_angle",
-      "kind": "num",
-      "default": 0,
-      "min": -180,
-      "max": 180,
-      "doc": "Rotate displacement vectors to turn folds and streams."
-    },
-    {
-      "group": "warping",
-      "name": "cross_mix",
-      "kind": "num",
-      "default": 0,
-      "min": 0,
-      "max": 1,
-      "doc": "Cross-couple the two components of the displacement."
-    },
-    {
-      "group": "motion",
-      "name": "evolution",
-      "kind": "num",
-      "default": 1,
-      "min": 0,
-      "max": 3,
-      "doc": "Rate of shape evolution within the warp layers."
-    },
-    {
-      "group": "motion",
-      "name": "drift_x",
-      "kind": "num",
-      "default": 0,
-      "min": -1,
-      "max": 1,
-      "doc": "Horizontal domain drift, scaled by speed."
-    },
-    {
-      "group": "motion",
-      "name": "drift_y",
-      "kind": "num",
-      "default": 0,
-      "min": -1,
-      "max": 1,
-      "doc": "Vertical domain drift, scaled by speed."
-    },
-    {
-      "group": "structure",
-      "name": "terraces",
-      "kind": "num",
-      "default": 0,
-      "min": 0,
-      "max": 1,
-      "doc": "Blend the final density into stepped terraces."
-    },
-    {
-      "group": "structure",
-      "name": "terrace_count",
-      "kind": "num",
-      "default": 6,
-      "min": 2,
-      "max": 24,
-      "doc": "Number of density terraces."
-    },
-    {
-      "group": "structure",
-      "name": "marbling",
-      "kind": "num",
-      "default": 0,
-      "min": 0,
-      "max": 1,
-      "doc": "Blend the density into flowing marble bands."
-    },
-    {
-      "group": "structure",
-      "name": "band_frequency",
-      "kind": "num",
-      "default": 12,
-      "min": 1,
-      "max": 40,
-      "doc": "Number of marble oscillations across the density range."
-    }
-  ],
-  "state": [
-    "pigments"
-  ]
-}
+    {"group": "interaction", "name": "mode", "kind": "str", "default": "fbm", "options": ["fbm", "refractive pools"]},
+    {"group": "brush", "name": "brush_x", "kind": "num", "default": 0.5, "min": 0, "max": 1, "doc": "Horizontal brush position, normalized."},
+    {"group": "brush", "name": "brush_y", "kind": "num", "default": 0.5, "min": 0, "max": 1, "doc": "Vertical brush position, normalized."},
+    {"group": "brush", "name": "inject", "kind": "num", "default": 0.65, "min": 0, "max": 1, "doc": "Strength of the local ripple in refractive pools."},
+    {"group": "brush", "name": "erase", "kind": "num", "default": 0, "min": 0, "max": 1, "doc": "Suppresses the local ripple; 1 fully suppresses it."},
+    {"group": "brush", "name": "auto_orbit", "kind": "num", "default": 0.6, "min": 0, "max": 1, "doc": "Amount of automatic ripple motion; zero uses the manual brush position."},
+    {"group": "optics", "name": "depth", "kind": "num", "default": 1.2, "min": 0, "max": 4, "doc": "Optical thickness of the pigment layers."},
+    {"group": "optics", "name": "refraction", "kind": "num", "default": 0.8, "min": 0, "max": 2, "doc": "Screen-space bending of submerged pigment layers."},
+    {"group": "optics", "name": "dispersion", "kind": "num", "default": 0.3, "min": 0, "max": 1, "doc": "Red/blue separation of refracted samples."},
+    {"group": "optics", "name": "absorption", "kind": "num", "default": 0.65, "min": 0, "max": 2, "doc": "Depth-dependent colored attenuation."},
+    {"group": "optics", "name": "relief", "kind": "num", "default": 0.65, "min": 0, "max": 2, "doc": "Surface-normal strength."},
+    {"group": "optics", "name": "light_x", "kind": "num", "default": -0.45, "min": -1, "max": 1, "doc": "Horizontal light direction."},
+    {"group": "optics", "name": "light_y", "kind": "num", "default": 0.55, "min": -1, "max": 1, "doc": "Vertical light direction."},
+    {"group": "fractal", "name": "scale", "kind": "num", "default": 3.2, "min": 0.5, "max": 10},
+    {"group": "fractal", "name": "octaves", "kind": "num", "int": true, "default": 6, "min": 1, "max": 8},
+    {"group": "fractal", "name": "roughness", "kind": "num", "default": 0.5, "min": 0.15, "max": 0.8},
+    {"group": "fractal", "name": "warp", "kind": "num", "default": 4, "min": 0, "max": 8},
+    {"group": "fractal", "name": "stages", "kind": "num", "int": true, "default": 2, "min": 0, "max": 2},
+    {"group": "fractal", "name": "seed", "kind": "num", "default": 0, "min": 0, "max": 100},
+    {"group": "motion", "name": "speed", "kind": "num", "default": 0.22, "min": -1, "max": 1},
+    {"group": "motion", "name": "time_warp", "kind": "num", "default": 0.65, "min": 0, "max": 2},
+    {"group": "color", "name": "palette", "kind": "str", "default": "mineral", "options": ["mineral", "ember", "ink", "monochrome", "opalescent", "oxidized copper", "bioluminescent", "petroleum", "orchid"]},
+    {"group": "color", "name": "veins", "kind": "num", "default": 0.35, "min": 0, "max": 1},
+    {"group": "color", "name": "contrast", "kind": "num", "default": 1.25, "min": 0.5, "max": 2.5},
+    {"group": "color", "name": "exposure", "kind": "num", "default": 1.1, "min": 0.25, "max": 2.5},
+    {"group": "color", "name": "complexity", "kind": "num", "default": 0.7, "min": 0, "max": 1},
+    {"group": "color", "name": "palette_shift", "kind": "num", "default": 0, "min": -1, "max": 1},
+    {"group": "color", "name": "color_spread", "kind": "num", "default": 1.35, "min": 0.25, "max": 3},
+    {"group": "color", "name": "iridescence", "kind": "num", "default": 0.25, "min": 0, "max": 1},
+    {"group": "color", "name": "saturation", "kind": "num", "default": 1.05, "min": 0, "max": 2},
+    {"group": "fractal", "name": "noise_basis", "kind": "str", "default": "value", "options": ["value", "gradient", "cells"], "doc": "Smooth value noise, directional gradient noise, or cellular distances."},
+    {"group": "fractal", "name": "fold", "kind": "str", "default": "plain", "options": ["plain", "ridged", "billow"], "doc": "Fold each octave into crests or rounded cloud lobes."},
+    {"group": "fractal", "name": "fold_mix", "kind": "num", "default": 1, "min": 0, "max": 1, "doc": "Strength of ridged or billow folding; plain ignores this."},
+    {"group": "fractal", "name": "lacunarity", "kind": "num", "default": 2.03, "min": 1.1, "max": 3.5, "doc": "Frequency multiplier between octaves."},
+    {"group": "fractal", "name": "octave_angle", "kind": "num", "default": 36.869898, "min": -180, "max": 180, "doc": "Rotation between noise octaves in degrees."},
+    {"group": "geometry", "name": "rotation", "kind": "num", "default": 0, "min": -180, "max": 180, "doc": "Rotate the entire domain in degrees."},
+    {"group": "geometry", "name": "stretch", "kind": "num", "default": 0, "min": -3, "max": 3, "doc": "Directional stretch in powers of two; zero is isotropic."},
+    {"group": "geometry", "name": "twist", "kind": "num", "default": 0, "min": -4, "max": 4, "doc": "Radius-dependent rotation for spirals and whorls."},
+    {"group": "geometry", "name": "pan_x", "kind": "num", "default": 0, "min": -10, "max": 10, "doc": "Horizontal travel through the noise domain."},
+    {"group": "geometry", "name": "pan_y", "kind": "num", "default": 0, "min": -10, "max": 10, "doc": "Vertical travel through the noise domain."},
+    {"group": "geometry", "name": "symmetry", "kind": "num", "int": true, "default": 0, "min": 0, "max": 12, "doc": "Zero disables folding; 2 to 12 makes mirrored radial sectors."},
+    {"group": "warping", "name": "warp_scale", "kind": "num", "default": 1, "min": 0.15, "max": 4, "doc": "Spatial scale of the first displacement field."},
+    {"group": "warping", "name": "second_scale", "kind": "num", "default": 1, "min": 0.15, "max": 4, "doc": "Spatial scale of the second displacement field."},
+    {"group": "warping", "name": "second_gain", "kind": "num", "default": 1, "min": 0, "max": 2, "doc": "Strength of the final displacement relative to warp."},
+    {"group": "warping", "name": "warp_angle", "kind": "num", "default": 0, "min": -180, "max": 180, "doc": "Rotate displacement vectors to turn folds and streams."},
+    {"group": "warping", "name": "cross_mix", "kind": "num", "default": 0, "min": 0, "max": 1, "doc": "Cross-couple the two components of the displacement."},
+    {"group": "motion", "name": "evolution", "kind": "num", "default": 1, "min": 0, "max": 3, "doc": "Rate of shape evolution within the warp layers."},
+    {"group": "motion", "name": "drift_x", "kind": "num", "default": 0, "min": -1, "max": 1, "doc": "Horizontal domain drift, scaled by speed."},
+    {"group": "motion", "name": "drift_y", "kind": "num", "default": 0, "min": -1, "max": 1, "doc": "Vertical domain drift, scaled by speed."},
+    {"group": "structure", "name": "terraces", "kind": "num", "default": 0, "min": 0, "max": 1, "doc": "Blend the final density into stepped terraces."},
+    {"group": "structure", "name": "terrace_count", "kind": "num", "default": 6, "min": 2, "max": 24, "doc": "Number of density terraces."},
+    {"group": "structure", "name": "marbling", "kind": "num", "default": 0, "min": 0, "max": 1, "doc": "Blend the density into flowing marble bands."},
+    {"group": "structure", "name": "band_frequency", "kind": "num", "default": 12, "min": 1, "max": 40, "doc": "Number of marble oscillations across the density range."} ],
+  "state": ["pigments"] }
 */
 
 // Integer hashing avoids sine-hash seams on GPU lattice boundaries.
