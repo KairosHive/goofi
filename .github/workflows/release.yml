@@ -43,9 +43,9 @@ jobs:
               Linux-*) ;;
               *-tag) echo "::error::no publisher identity is set up for $RUNNER_OS: roadmap/distribution.md names what a release needs" && exit 1 ;;
               Windows-*)
-                  powershell -NoProfile -Command '(New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=goofi-test" -CertStoreLocation Cert:\CurrentUser\My).Thumbprint' > thumbprint
+                  identity=$(powershell -NoProfile -Command '(New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=goofi-test" -CertStoreLocation Cert:\CurrentUser\My).Thumbprint' | tr -d '\r\n')
                   kit=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | tail -1) && cygpath -w "$kit" >> "$GITHUB_PATH"
-                  echo "SIGN=signtool sign /q /fd SHA256 /sha1 $(tr -d '\r\n' < thumbprint)" >> "$GITHUB_ENV" ;;
+                  echo "SIGN=signtool sign /q /fd SHA256 /sha1 $identity" >> "$GITHUB_ENV" ;;
               macOS-*) echo "SIGN=codesign --force --options runtime --entitlements .github/entitlements.plist --sign -" >> "$GITHUB_ENV" ;;
           esac
       # The arguments of the signing command are not paths: Git Bash leaves them as they are.
@@ -57,6 +57,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: tests/sac.ps1 -Files target/dist -Unsigned target/release/goofi.exe
+      # Each program of the archive carries a signature with the hardened runtime.
+      - name: The gate of the macOS signatures
+        if: runner.os == 'macOS'
+        run: |
+          mkdir signed && tar -xzf target/dist/*.tar.gz -C signed
+          for program in signed/goofi signed/libpython* signed/toolchain/bin/* signed/toolchain/lib/rustlib/*/bin/* signed/build/rt/*/*; do
+              codesign --verify --strict "$program" && codesign --display --verbose "$program" 2>&1 | grep -q 'flags=.*runtime' || { echo "not signed with the hardened runtime: $program" && exit 1; }
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
@@ -78,7 +86,7 @@ jobs:
           merge-multiple: true
       # A release is a commit of main with the version that its tag names.
       - run: |
-          [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)" != diverged ] || { echo "the tag $GITHUB_REF_NAME is not on main"; exit 1; }
+          case $(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status) in ahead | identical) ;; *) echo "the tag $GITHUB_REF_NAME is not on main" && exit 1 ;; esac
           [ "v$(cat files/version)" = "$GITHUB_REF_NAME" ] || { echo "the tag $GITHUB_REF_NAME is not the version $(cat files/version)"; exit 1; }
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes files/* install.sh
         env:

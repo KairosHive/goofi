@@ -36,15 +36,27 @@ ask() {
     case ${answer:=$2} in "~" | "~/"*) answer=$HOME${answer#"~"} ;; esac
 }
 
-# Put the program on the PATH of new terminals (`add`), or take it off (`remove`). Windows keeps
-# the PATH of a user in the registry; a variable that is set and removed tells the programs that
-# run. Elsewhere it is one line in the files that a shell of this user reads at its start: the
-# profile, the files of bash and zsh that exist, and the file of zsh where that is the shell.
+# The PATH of a user of Windows, which every new terminal reads in the registry: its kind, `=`
+# and its entries.
+registry() {
+    reg query 'HKCU\Environment' //v Path 2> /dev/null | tr -d '\r' | sed -n 's/^ *[Pp][Aa][Tt][Hh] *\(REG_[A-Z_]*\) */\1=/p'
+}
+
+# The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
+# directory that an `add` put there (`find`). On Windows a variable that is set and removed
+# tells the programs that run. Elsewhere it is one line in the files that a shell of this user
+# reads at its start: the profile, the files of bash and zsh that exist, and the file of zsh
+# where that is the shell.
 on_path() {
-    case $(uname -s) in
-        MINGW* | MSYS*)
-            dir=$(cygpath -w "$root") entries=
-            held=$(reg query 'HKCU\Environment' //v Path 2> /dev/null | tr -d '\r' | sed -n 's/^ *[Pp][Aa][Tt][Hh] *\(REG_[A-Z_]*\) */\1=/p')
+    case $1:$(uname -s) in
+        find:MINGW* | find:MSYS*)
+            registry | sed 's/^[A-Z_]*=//' | tr ';' '\n' | while IFS= read -r entry; do
+                [ -z "$entry" ] || [ ! -d "$(cygpath -u "$entry")/toolchain" ] || cygpath -u "$entry"
+            done | head -n 1
+            ;;
+        find:*) sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1 ;;
+        *:MINGW* | *:MSYS*)
+            dir=$(cygpath -w "$root") held=$(registry) entries=
             set -f && IFS=';'
             for entry in ${held#*=}; do [ -z "$entry" ] || [ "$entry" = "$dir" ] || entries="$entries;$entry"; done
             set +f && unset IFS
@@ -121,9 +133,9 @@ main() {
 
     [ -n "$yes" ] || (: < /dev/tty) 2> /dev/null || fail "no terminal to ask at: run it with -y to take the plan as shown"
     # The goofi that is installed: where the variable says, else the one that PATH finds, else
-    # one in the default place. A goofi is a directory that holds its toolchain: the rule of
-    # the program itself.
-    found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=
+    # the one that this script put on the PATH of new terminals, else one in the default place.
+    # A goofi is a directory that holds its toolchain: the rule of the program itself.
+    found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=$(on_path find)
     root=${GOOFI_INSTALL:-${found:-$HOME/.local/share/goofi}} home=${GOOFI_HOME:-$HOME/.goofi}
     root=${root%/} home=${home%/}
     old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
@@ -149,6 +161,7 @@ plan() {
         esac
         note "the program   $(shown "$root"), on the PATH of new terminals"
         note "its home      $(shown "$home"), which goofi fills at its first start"
+        [ -z "${GOOFI_HOME-}" ] || note "GOOFI_HOME names that home: keep it set where goofi starts"
         [ -z "$old" ] || note "stop goofi first, if it runs"
         [ -n "$yes" ] || printf '\n  1) %s\n  2) %s\n  3) Cancel\n' "$first" "$second"
         ask "  Your choice [$default]: " "$default"
@@ -180,7 +193,7 @@ plan() {
     rm -rf "$root.old"
     on_path add
     step "goofi $new is installed"
-    [ "$found" = "$root" ] && note "start it: goofi" || note "start it in a new terminal: goofi   (in this one: $(shown "$root/goofi"))"
+    [ "$(command -v goofi 2> /dev/null)" = "$root/goofi" ] && note "start it: goofi" || note "start it in a new terminal: goofi   (in this one: $(shown "$root/goofi"))"
     [ "$old" = "$new" ] || note "its first start makes its Python environments in $(shown "$home"): it needs the network"
 }
 
@@ -188,7 +201,7 @@ plan() {
 # the user stay, unless the user says otherwise at the terminal.
 remove() {
     made=$home/runtime
-    [ -n "$old" ] || [ -d "$made" ] || { say "  No goofi is installed in $(shown "$root")." && exit 0; }
+    [ -n "$old" ] || [ -d "$made" ] || [ -n "$found" ] || { say "  No goofi is installed in $(shown "$root")." && exit 0; }
     say "  Remove goofi${old:+ $old}"
     [ -z "$old" ] || note "the program   $(shown "$root"), and its place on PATH"
     note "what goofi made in its home   $(shown "$made")"

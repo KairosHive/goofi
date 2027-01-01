@@ -67,6 +67,7 @@ try {
     Start-Sleep -Seconds 3
     $since = Get-Date
     if (Boot "$root\goofi-unsigned.exe") { Stop-Gate 'the policy let the unsigned program start: it rules nothing' }
+    'sac: the policy refuses the unsigned program'
     foreach ($start in 1..5) {
         Add-Content "$custom\PluginNumber.rs" "// start $start"
         if (-not (Boot "$root\goofi.exe")) { Stop-Gate "start $start of the signed goofi failed" }
@@ -77,8 +78,9 @@ try {
         foreach ($unavailable in 'signal:PluginNumber', 'signal:PolicyPython', 'signal:LFO') {
             if ($said -match [regex]::Escape("node ``$unavailable`` unavailable")) { Stop-Gate "start ${start}: $unavailable is not available" }
         }
+        if ($start -eq 1) { $said }
+        "sac: start $start built the changed node and opened it"
     }
-    Get-Content $log
     # The child of a hosted node opens the node as the program does, and each environment
     # imports what goofi put in it.
     $built = (Get-ChildItem "$env:GOOFI_HOME\runtime\*\build\out\*\PluginNumber" | Select-Object -First 1).FullName

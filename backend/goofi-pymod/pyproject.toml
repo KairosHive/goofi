@@ -8,7 +8,8 @@ name = "goofi"
 dynamic = ["version"]
 requires-python = ">=3.8"
 # A node's `Data` is a numpy array on the Python side, so no interpreter can run a goofi node without it.
-# An environment takes it from the index when it is made: the bound is what goofi runs on.
+# An environment takes it when it is made, from the index or from a distribution that holds it:
+# the bound is what goofi runs on.
 dependencies = ["numpy>=2,<3"]
 
 [tool.maturin]
