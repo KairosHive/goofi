@@ -84,8 +84,10 @@ it again to update goofi, where a newer version is released, or to remove it. Mo
 arrow keys and press Enter, or type the number of a row and Enter. It takes no option: an
 agent or a script gives the same numbers, one on each line, on standard input
 (`sh install.sh < answers`), and reads the same screens as plain text. An empty line takes
-the row in brackets, a line that is no row stops the script, and with no terminal and no
-answers each screen takes its row in brackets. It puts the program directory
+the row in brackets, and a line that is no row stops the script with that screen shown
+(`echo '?' | sh install.sh` shows the first screen and changes nothing). With no terminal and
+no answers each screen takes its row in brackets. The two directories are apart: neither
+holds the other. It puts the program directory
 on the PATH of new terminals, so `goofi` starts it: one line in the files your shell reads at
 its start, and on Windows the PATH of your user. It writes where the home is beside the
 program, and goofi reads it there; `GOOFI_HOME` names another home for one start. To remove

@@ -14,10 +14,12 @@
 #
 #   sh install.sh < answers
 #
-# An empty line takes the row in brackets, and so does the end of the answers: a new install
-# and an update go ahead, and nothing is removed. A line that is no row of the screen stops
-# the script, and nothing is changed. With no answers on standard input and no terminal, each
-# screen takes its row in brackets (`sh install.sh < /dev/null`, or `curl ... | sh` in a job).
+# An empty line takes the row in brackets, and so does the end of the answers: with one empty
+# line and no more, a new install or an update goes ahead, and nothing is removed
+# (`echo | sh install.sh`). A line that is no row of the screen stops the script with that
+# screen shown: `echo '?' | sh install.sh` shows the first screen and changes nothing. With
+# nothing on standard input the person at the terminal answers, and with no terminal either,
+# as in a job, each screen takes its row in brackets.
 #
 # goofi is in two places. The program is the release's archive for this system, the
 # distribution that `goofi-dist` wrote: this script unpacks it, puts its directory on the PATH
@@ -36,15 +38,17 @@ fail() {
     say "    $red$*$off" >&2
     exit 1
 }
-# A directory as it is stored and compared: a `~` at its start is the user's home, it starts
-# at the root of the system and has no slash at its end, and Windows gets its own spelling.
+# A directory in the one spelling that is stored and compared: a `~` at its start is the
+# user's home, it starts at the root of the system, it has no `.` or `..`, one slash between
+# its parts and none at its end, and Windows gets its own spelling.
 whole() {
     case $1 in "~" | "~/"*) set -- "$HOME${1#"~"}" ;; esac
     case $1 in /* | [A-Za-z]:*) ;; *) set -- "$PWD/$1" ;; esac
+    case $1/ in */./* | */../*) fail "write the directory with no . and no .. in it: $1" ;; esac
     case $(uname -s) in
-        MINGW* | MSYS*) cygpath -m "$1" | sed 's|\(.\)/$|\1|' ;;
-        *) case $1 in / | *[!/]) say "$1" ;; *) say "${1%/}" ;; esac ;;
-    esac
+        MINGW* | MSYS*) cygpath -m "$1" ;;
+        *) say "$1" | tr -s / ;;
+    esac | sed 's|\(.\)/$|\1|'
 }
 # A path as a screen shows it: under the user's home, from `~`.
 shown() { case $1 in "$user"/*) say "~${1#"$user"}" ;; *) say "$1" ;; esac; }
@@ -73,15 +77,17 @@ key() {
     esac
 }
 
-# The next answer of an agent or a script, in `line`: one line, with no return at its end.
-# It fails where the answers are over.
+# The next answer as plain text, in `line`: one line, with no return at its end, and shown
+# where no terminal showed it. It fails where the answers are over; a person's terminal that
+# answers no more ends the script.
 answer() {
     if [ -n "${first+set}" ]; then
         line=$first && unset first
     else
-        IFS= read -r line <&3 || [ -n "$line" ] || return 1
+        IFS= read -r line <&3 || [ -n "$line" ] || { [ -z "$person" ] || exit 1; return 1; }
     fi
     line=${line%"$return"}
+    [ -n "$person" ] || say "$line"
 }
 
 # Show a screen and take the choice of one row, in `choice`. `$1` is the text above the rows,
@@ -128,7 +134,7 @@ screen() {
         case $row in -*) say "       ${row#-}" ;; *) say "    $number  $row" ;; esac
     done
     printf '  A number and Enter [%s]: ' "$default"
-    if answer; then say "$line"; else line='' && say "$default"; fi
+    answer || { line='' && say "$default"; }
     choice=${line:-$default}
     case $choice in [1-9]) ;; *) choice=0 ;; esac
     case $grey in *" $choice "*) choice=0 ;; esac
@@ -145,7 +151,7 @@ edit() {
         raw
     else
         printf '  %s [%s]: ' "$1" "$(shown "$2")"
-        if answer; then say "$line"; else line='' && say; fi
+        answer || { line='' && say; }
     fi
     typed=$2
     [ -z "$line" ] || typed=$(whole "$line")
@@ -257,7 +263,7 @@ main() {
     # Who answers. Lines of standard input, where it is no terminal and holds one: an agent or
     # a script. Else the person at the terminal, where one opens: its keys, on a screen that
     # stands in place. Else nobody, and each screen takes its row in brackets.
-    return=$(printf '\r') escape=$(printf '\033') tui='' cursor='' unpacked='' first='' user=$(whole "$HOME")
+    return=$(printf '\r') escape=$(printf '\033') tui='' person='' cursor='' unpacked='' first='' user=$(whole "$HOME")
     if [ ! -t 0 ] && { IFS= read -r first || [ -n "$first" ]; } 2> /dev/null; then
         exec 3<&0
     else
@@ -265,14 +271,16 @@ main() {
         exec 3< /dev/null
         if (: <> /dev/tty) 2> /dev/null; then
             exec 3< /dev/tty 4> /dev/tty
+            person=1
             [ "${TERM-}" = dumb ] || { saved=$(stty -g < /dev/tty) && tui=1; }
         fi
     fi
-    trap 'cooked; [ -z "$unpacked" ] || rm -rf "$unpacked"' EXIT
+    trap 'cooked || :; [ -z "$unpacked" ] || rm -rf "$unpacked"' EXIT
     trap 'exit 1' HUP INT QUIT TERM
-    # Room for the tallest screen, and the place where each screen is drawn.
-    [ -z "$tui" ] || printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
+    # Room for the tallest screen, and the place where each screen is drawn: a terminal keeps
+    # with the place that it cuts a long line there.
     raw
+    [ -z "$tui" ] || printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
 
     # The goofi that is installed: the one that PATH finds, else the one that this script put
     # on the PATH of new terminals, else one in the default place. A goofi is a directory that
@@ -280,7 +288,7 @@ main() {
     found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=$(on_path find)
     root=$(whole "${found:-$HOME/.local/share/goofi}")
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
-    new=$(curl -fsSL --connect-timeout 10 "$from/version" 2> /dev/null) || new=
+    new=$(curl -fsSL --max-time 20 "$from/version" 2> /dev/null) || new=
     if [ -d "$root/toolchain" ]; then installed; else fresh; fi
 }
 
@@ -293,12 +301,13 @@ fresh() {
         case $choice in
             1)
                 edit "The directory of the program" "$root"
-                root=$typed cursor=1
+                root=$typed
                 # A goofi is there: the screen of an installed one, for that place.
                 if [ -d "$root/toolchain" ]; then
                     installed
                     return
                 fi
+                cursor=1
                 ;;
             2)
                 edit "The home of goofi" "$home"
@@ -308,11 +317,18 @@ fresh() {
             *) say "  Nothing changed." && exit 0 ;;
         esac
     done
-    # Neither is the root of the system or the user's whole home: a removal takes them away.
-    for place in "$root" "$home"; do
-        case $place in / | "$user" | [A-Za-z]:/) fail "$place is not a directory of goofi's own: name another" ;; esac
-    done
     install
+}
+
+# The two places are goofi's own and apart, or nothing is changed: an update replaces the
+# program directory and a removal takes both away. Neither is the root of the system, the root
+# of a drive or the user's whole home, and neither holds the other.
+apart() {
+    for place in "$root" "$home"; do
+        case $place in / | "$user" | [A-Za-z]:) fail "$place is not a directory of goofi's own" ;; esac
+    done
+    case $home/ in "$root"/*) fail "the home of goofi is in its program directory, which an update replaces: $home" ;; esac
+    case $root/ in "$home"/*) fail "the program directory is in the home of goofi: $root" ;; esac
 }
 
 # A goofi is installed in `root`: an update where the release page has a newer version, and a
@@ -338,6 +354,7 @@ installed() {
 
 # Fetch goofi `new` and put it in `root`, in the place of the goofi `old` where one is there.
 install() {
+    apart
     case $(uname -s)-$(uname -m) in
         Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
         Darwin-arm64) target=aarch64-apple-darwin ;;
@@ -372,15 +389,17 @@ install() {
 # Remove the goofi in `root`: the program, its place on PATH, and what goofi made in its home.
 # The files of the user stay, unless the user says otherwise on the screen.
 remove() {
+    apart
     made=$home/runtime all=no
     while :; do
         # The user's files, where there are some, and never a directory that holds the user's
-        # own home, however the install spells it.
+        # own home through a link.
         files="Remove my nodes, recordings and settings in $(shown "$home") too   $all"
         if [ ! -d "$home" ]; then
             files="-Remove my files too   $(shown "$home") holds none"
         else
-            case $(cd "$HOME" && pwd -P)/ in "$(cd "$home" && pwd -P)"/*) files="-Remove my files too   not offered: $(shown "$home") holds your own home" ;; esac
+            held=$(cd "$home" && pwd -P)
+            case $(cd "$HOME" && pwd -P)/ in "${held%/}"/*) files="-Remove my files too   not offered: $(shown "$home") holds your own home" ;; esac
         fi
         screen "  Remove goofi $old
     $dim$dot the program   $(shown "$root"), and its place on PATH$off

@@ -61,9 +61,8 @@ left() {
 case "$(uname -s)" in
     Darwin | Linux) ;;
     *)
-        { reg query 'HKCU\Environment' //v Path 2> /dev/null || :; } | tr -d '\r' | sed 's/^ *Path *REG_[A-Z_]* *//' | tr ';' '\n' | while IFS= read -r entry; do
-            [ -z "$entry" ] || [ ! -d "$(cygpath -u "$entry")/toolchain" ] || { echo "dist: a goofi is on this user's PATH ($entry): the gate does not run beside it" && exit 1; }
-        done
+        theirs=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { \$_ -and (Test-Path -LiteralPath (\$_ + '\\toolchain')) }")
+        [ -z "$theirs" ] || { echo "dist: a goofi is on this user's PATH ($theirs): the gate does not run beside it" && exit 1; }
         ;;
 esac
 # Row 1 and the directory, row 2 and the home, row 3: Install.
