@@ -516,7 +516,8 @@ impl Executor for AudioHalf {
 
     fn rewire(&mut self, inbox: usize, wires: &[(String, String)]) {
         if wires.is_empty() {
-            self.birth.inboxes[inbox].pos = 0.0;
+            let inbox = &mut self.birth.inboxes[inbox];
+            (inbox.pos, inbox.waiting) = (0.0, None);
         }
     }
 

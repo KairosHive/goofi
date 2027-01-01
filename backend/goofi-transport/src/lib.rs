@@ -52,7 +52,7 @@ impl Hub {
         }
     }
 
-    /// The session's frames in shared memory: how an array crosses to a child and back.
+    /// The session's frames in shared memory: how a long frame crosses to a child and back.
     pub fn pool(&self) -> &Arc<Pool> {
         &self.pool
     }

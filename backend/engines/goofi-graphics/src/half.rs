@@ -126,9 +126,10 @@ pub struct GraphicsHalf {
     /// The sizes last seen: asked, and uploaded. Only a settle can re-plan a stage's target, so
     /// the half — which ticks beside the writers of both — is what asks for one when either moves.
     last: ((u32, u32), Vec<u64>),
-    /// Why the last frame taken could not cross, until one does.
-    refused: Option<String>,
-    /// Uploads the device or a displaced frame gave back, for the next to fill.
+    /// The inbox whose last frame could not go to the device, and why, until one does; the
+    /// picture of a node the tick calls counts as the first inbox's.
+    refused: Option<(usize, String)>,
+    /// Uploads the device or a displaced frame gave back, for the next of their size to fill.
     spare: Vec<Upload>,
     /// The node the tick calls, built on this thread, and the declared input behind each inbox.
     node: Option<(HostExecutor, Vec<usize>)>,
@@ -158,11 +159,18 @@ impl GraphicsHalf {
         !self.cells.tap.is_empty() || !self.cells.record.is_empty() || self.cells.node.as_ref().is_some_and(|meeting| !meeting.asked.is_empty())
     }
 
-    /// `frame` where the device reads it; `None` for one that is no picture a shader takes.
-    fn send(&mut self, frame: &Data) -> Option<Upload> {
+    /// The frame of `inbox` where the device reads it; one it cannot take is what this node wears.
+    fn send(&mut self, inbox: usize, frame: &Data) -> Option<Upload> {
         self.spare.extend(self.cells.spent.drain());
-        self.spare.truncate(2);
-        Upload::of(&self.gpu, frame, self.spare.pop())
+        // Two for each input: one the device reads, one to fill.
+        let most = 2 * self.cells.uploads.len().max(1);
+        self.spare.drain(..self.spare.len().saturating_sub(most));
+        let sent = Upload::of(&self.gpu, frame, &mut self.spare);
+        match &sent {
+            Err(why) => self.refused = Some((inbox, why.clone())),
+            Ok(_) => self.refused = self.refused.take().filter(|(of, _)| *of != inbox),
+        }
+        sent.ok()
     }
 
     /// The run the render thread asked for and waits on: its inputs in, the picture back.
@@ -186,7 +194,7 @@ impl GraphicsHalf {
         ticked.errors = ran.errors;
         let made = made.and_then(|frame| match frame.as_texture() {
             Ok(Texture::Shared(shared)) => Some(Made::Shared(*shared)),
-            Ok(Texture::Pixels(_)) => self.send(&frame).map(Made::Sent),
+            Ok(Texture::Pixels(_)) => self.send(0, &frame).map(Made::Sent),
             Err(_) => None,
         });
         if let Some(meeting) = &self.cells.node {
@@ -213,12 +221,8 @@ impl GraphicsHalf {
             return;
         }
         let shape = [pixels.height as usize, pixels.width as usize, 4];
-        match goofi_codec::encode_u8_with(&shape, frame.meta(), |out| pixels.rows().for_each(|row| out.extend_from_slice(row))) {
-            Ok(encoded) => {
-                self.refused = None;
-                publish(0, Out::Bytes(bytes::Bytes::from(encoded)));
-            }
-            Err(why) => self.refused = Some(format!("the output frame cannot cross: {why}")),
+        if let Ok(encoded) = goofi_codec::encode_u8_with(&shape, frame.meta(), |out| pixels.rows().for_each(|row| out.extend_from_slice(row))) {
+            publish(0, Out::Bytes(bytes::Bytes::from(encoded)));
         }
     }
 }
@@ -244,7 +248,7 @@ impl Executor for GraphicsHalf {
         if inbox >= self.cells.uploads.len() {
             return false;
         }
-        if let Some(up) = self.send(frame) {
+        if let Some(up) = self.send(inbox, frame) {
             self.cells.uploaded[inbox].store(pack(up.size), Ordering::Relaxed);
             self.spare.extend(self.cells.uploads[inbox].put(Box::new(up)).map(|over| *over));
         }
@@ -260,6 +264,7 @@ impl Executor for GraphicsHalf {
         }
         if let (true, Some(size)) = (wires.is_empty(), self.cells.uploaded.get(inbox)) {
             size.store(0, Ordering::Relaxed);
+            self.refused = self.refused.take().filter(|(of, _)| *of != inbox);
         }
     }
     fn params_changed(&mut self, values: &[goofi_core::Param]) -> Ticked {
@@ -279,7 +284,7 @@ impl Executor for GraphicsHalf {
         Some(if self.owed() { last_run } else { last_run + goofi_runtime::TICK })
     }
     fn fault(&self) -> Option<Fault> {
-        self.node.as_ref().and_then(|(node, _)| node.fault()).or_else(|| self.refused.clone().map(Fault::Process))
+        self.node.as_ref().and_then(|(node, _)| node.fault()).or_else(|| self.refused.clone().map(|(_, why)| Fault::Process(why)))
     }
     fn run(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
         let mut ticked = Ticked::default();

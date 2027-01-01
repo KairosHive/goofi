@@ -30,17 +30,16 @@ impl Node for GraphicsIn {
         let noted: Vec<_> = axes.iter().filter(|(_, was, is)| is < was).map(|(dim, was, _)| (*dim, origin_of(d.meta(), *dim, *was as usize))).collect();
         let mut meta = d.meta().clone();
         note_reduced(&mut meta, &noted);
-        let numbers = cut.to_array(meta)?;
         let mode = p.str("graphics", "mode").unwrap_or("pixels");
         if mode == "pixels" {
-            out.set("out", numbers);
+            out.set("out", cut.to_array(meta)?);
             return Ok(());
         }
         let (h, w, c) = (cut.height as usize, cut.width as usize, cut.format.channels());
         // Every reduction below is over brightness, so the channel axis is spent and its labels
         // with it; the picture axes keep the note that says what they were rendered from.
-        let values: Vec<f32> = numbers.as_array()?.values().collect();
-        let gray: Vec<f32> = values.chunks_exact(c).map(|texel| LUMA.iter().zip(texel).map(|(weight, v)| weight * v).sum()).collect();
+        let number = cut.numbers();
+        let gray: Vec<f32> = (0..w * h).map(|texel| LUMA.iter().zip(0..c).map(|(weight, at)| weight * number(texel * c + at)).sum()).collect();
         let (shape, values) = match mode {
             "rows" => (vec![h], (0..h).map(|y| gray[y * w..(y + 1) * w].iter().sum::<f32>() / w as f32).collect()),
             "columns" => {

@@ -75,7 +75,7 @@ pub fn encode_setup_request(params: &ParamGroups) -> Result<Vec<u8>, EncodeError
 
 /// Encode a tick request: `[0][u16 n]` then n × `[slot head][GOOF frame]`; a head's `src` is the
 /// `node.slot` a multi-slot frame came from, else empty. The request is runs of copied bytes
-/// around samples handed on by reference; a frame `carrier` holds, or an array it places,
+/// around samples handed on by reference; a frame `carrier` holds, or whose bytes it places,
 /// crosses as its place.
 pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)], carrier: &dyn Carrier) -> Result<Vec<Cow<'a, [u8]>>, EncodeError> {
     let count = u16_of("slot count", slots.len())?;
@@ -120,7 +120,7 @@ fn tagged<T: serde::Serialize + ?Sized>(tag: u8, what: &str, value: &T) -> Resul
 }
 
 /// Decode the request that starts `at` bytes into `buf`, one of the `encode_*_request`
-/// functions wrote. Its frames keep `buf`: an array's samples are read where they arrived, or
+/// functions wrote. Its frames keep `buf`: their samples and pixels are read where they arrived, or
 /// where `carrier` opens the place they were sent as; a frame sent as a place is `carrier`'s.
 pub fn decode_request(buf: &Arc<dyn Memory>, at: usize, carrier: &dyn Carrier) -> std::result::Result<Request, String> {
     let mut cur = Cursor::new(buf.bytes().get(at..).ok_or("a request beyond its buffer")?);

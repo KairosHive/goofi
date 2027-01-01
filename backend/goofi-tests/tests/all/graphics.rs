@@ -53,6 +53,11 @@ const APART: &str = "/* goofi\n{ \"doc\": \"two pictures side by side\", \"input
 /// texel can hold that.
 const FORMS: &str = "import goofi\nimport numpy as np\nclass Forms(goofi.SignalNode):\n    OUTPUTS = {'out': goofi.DataType.TEXTURE}\n    PRODUCER = True\n    PARAMS = {'image': {'form': goofi.StringParam('rgb8', ['rgb8', 'rgba8', 'rgb32', 'rgba32'])}}\n    def process(self):\n        form = self.params.image.form\n        image = np.zeros((2, 5, 4), dtype=np.float32)\n        image[..., 0] = np.arange(2)[:, None] * 0.4\n        image[..., 1] = np.arange(5) * 0.2\n        image[..., 2:] = [0.6, 0.2]\n        if form.endswith('32'):\n            image[1, 4, 0] = np.nan\n        else:\n            image = np.round(image * 255).astype(np.uint8)\n        return goofi.Texture(image[..., :4 if 'rgba' in form else 3])\n";
 
+/// An array of the number of channels its param says.
+const DEEP: &str = "import goofi\nimport numpy as np\nclass Deep(goofi.SignalNode):\n    OUTPUTS = {'out': goofi.DataType.ARRAY}\n    PRODUCER = True\n    PARAMS = {'image': {'channels': goofi.NumParam(5, 1, 8, int=True)}}\n    def process(self):\n        return np.full((2, 3, self.params.image.channels), 0.5)\n";
+
+const GREY: &str = "/* goofi\n{ \"doc\": \"an array as a picture\", \"inputs\": [{\"name\": \"values\", \"kind\": \"ARRAY\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { return vec4f(textureSample(values, samp, uv).rgb, 1.0); }\n";
+
 const HALF: &str = "/* goofi\n{ \"doc\": \"half of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.5, c.a); }\n";
 
 const QUARTER: &str = "/* goofi\n{ \"doc\": \"a quarter of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.25, c.a); }\n";
@@ -332,8 +337,8 @@ fn a_rust_node_runs_on_the_graphics_tick() {
 fn a_python_node_runs_on_the_graphics_tick() {
     let _python = goofi_tests::require_python();
     let g = Goofi::new();
-    install_all(&g, "graphics", &[("texture_tick.py", include_str!("../fixtures/texture_tick.py")), ("Count.wgsl", COUNT), ("Apart.wgsl", APART)]);
-    install_all(&g, "signal", &[("texture_python.py", include_str!("../fixtures/texture_python.py")), ("forms.py", FORMS)]);
+    install_all(&g, "graphics", &[("texture_tick.py", include_str!("../fixtures/texture_tick.py")), ("Count.wgsl", COUNT), ("Apart.wgsl", APART), ("Grey.wgsl", GREY)]);
+    install_all(&g, "signal", &[("texture_python.py", include_str!("../fixtures/texture_python.py")), ("forms.py", FORMS), ("deep.py", DEEP)]);
     let row = g.call("library get", j!({"type": "graphics:TextureTick"}));
     assert_eq!(row["tier"], "subprocess", "{row}");
     assert!(row["params"].get("common").is_none(), "its picture is the size the node makes it: {row}");
@@ -372,6 +377,14 @@ fn a_python_node_runs_on_the_graphics_tick() {
                 && close(px(d, 1, 4), if form.ends_with("32") { [0.0, 0.8, 0.6, alpha] } else { texel(1, 4) })
         });
     }
+
+    // Step: a frame the device takes as no picture is what the shader wears, until one it takes.
+    let (deep, grey) = (g.add_ready("signal:Deep"), g.add_ready("graphics:Grey"));
+    g.link(deep, "out", grey, "values");
+    ticked(&g, "five channels are refused by name", |g| g.error(grey).filter(|why| why.contains("[2, 3, 5]")));
+    g.set_param(deep, "image", "channels", 1);
+    drawn(&g, grey, "one channel as grey", |d| close(px(d, 0, 0), [0.5, 0.5, 0.5, 1.0]));
+    ticked(&g, "the refusal goes with the frame that had it", |g| g.error(grey).is_none().then_some(()));
 
     // Step: a picture a signal node made reaches the node as the frame that node sent.
     let (source, fed) = (g.add_ready("signal:TexturePython"), g.add_ready("graphics:TextureTick"));

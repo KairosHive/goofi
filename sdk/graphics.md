@@ -83,8 +83,8 @@ In Python, a picture has three forms, and each one converts to each other one:
 - CUDA memory is a torch tensor on a CUDA device, a cupy array, or any object with
   `__cuda_array_interface__`. `texture.cuda()` and `goofi.gpu.cuda(array)` give such an object;
   its `.torch()` is a tensor on the same memory.
-- `texture.numpy()` gives the pixels where they lie, with no copy. The array is read-only: use
-  `texture.numpy().copy()` to write it.
+- `texture.numpy()` gives the pixels where they lie, with no copy, or a copy of a picture in shared
+  CUDA memory. The array is read-only: use `texture.numpy().copy()` to write it.
 - `texture.torch()` gives a tensor `[height, width, channels]` that the node can write: a copy of
   the pixels, on the CPU or on the device named (`texture.torch('cuda')`), or the shared CUDA
   memory itself.
@@ -103,8 +103,8 @@ In Python, a picture has three forms, and each one converts to each other one:
   snapshot or a recording.
 - A signal node's texture that a shader reads is uploaded into that shader's own input texture.
   There is one pending frame per input; a new frame replaces one not yet uploaded, and the last
-  uploaded texture stays until another frame arrives. `uint8` pixels go to the GPU as bytes, and
-  the GPU reads them as 0..1; `float32` pixels are converted to `float16` on the CPU.
+  uploaded texture stays until another frame arrives. The pixels go to the GPU as they are, in one
+  copy, and the GPU makes its own `float16` texels of them: `uint8` as 0..1, `float32` as it is.
 - A shader whose `common` width or height is zero follows the first texture input that is fed: a
   shader's size, or the size of the frame a signal node sent.
 

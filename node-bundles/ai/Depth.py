@@ -109,7 +109,7 @@ class Depth(goofi.GraphicsNode):
             return None
         # Taken: a frame off another engine's wire is not sent again until a new one arrives.
         self.clear_input("image")
-        frame = image.data.torch().to(self.device)
+        frame = image.data.torch(self.device)
         seen = (fingerprint(frame), self.built, p.mode, p.window, p.resolution, p.fov)
         if seen != self.seen:
             with torch.inference_mode():

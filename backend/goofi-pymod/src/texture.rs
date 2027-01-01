@@ -1,6 +1,6 @@
-//! A texture frame in Python: made from pixels by a node that returns one, read as pixels by a
-//! node that takes one, in place both times. `goofi.gpu` (`gpu.py`) is the CUDA side: a picture made from CUDA memory,
-//! and read as CUDA memory.
+//! A texture frame in Python: made from pixels by a node that returns one, in one copy into the
+//! frame, and read as pixels by a node that takes one, where they lie. `goofi.gpu` (`gpu.py`) is
+//! the CUDA side: a picture made from CUDA memory, and read as CUDA memory.
 use goofi_core::texture::{PixelFormat, Pixels, Shared, SharedTexel, Texture as Frame};
 use goofi_core::SrcDtype;
 use pyo3::prelude::*;

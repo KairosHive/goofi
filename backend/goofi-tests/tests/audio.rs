@@ -526,6 +526,26 @@ fn the_newest_value_outlives_a_clock_that_stood() {
         goofi_tests::applied(&g);
     }
     settled(&g, 0.5);
+
+    // What waits goes with its producer: a source wired after it, which has sent nothing yet, is
+    // silent when the clock runs again.
+    let (loud, quiet, play) = (g.add_ready("_TestConst"), g.add_ready("signal:NullArray"), g.add("audio:SignalIn"));
+    g.set_param(loud, "constant", "value", 1.0);
+    g.link(loud, "out", play, "input");
+    heard(&g, play, "the first producer", |x| peak(x) > 0.0);
+    for i in 1..=100 {
+        g.set_param(loud, "constant", "value", 1.0 + f64::from(i));
+        goofi_tests::applied(&g);
+    }
+    g.call("link remove", j!({ "from": ep(hex(loud), "out"), "to": ep(hex(play), "input") }));
+    heard(&g, play, "silence with no producer", |x| peak(x) == 0.0);
+    g.link(quiet, "out", play, "input");
+    let probe = g.probe(play, "out");
+    g.until("a block of the silent producer", |g| {
+        drive(g, TENTH);
+        probe.latest()
+    });
+    assert_eq!(peak(&f32s(&probe.latest().expect("a block"))), 0.0, "nothing of the first producer is left");
 }
 
 /// A texture is samples in scan order: each colour a channel, a texel a sample, the padding of a

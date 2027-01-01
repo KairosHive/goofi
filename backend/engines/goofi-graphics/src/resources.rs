@@ -97,6 +97,8 @@ pub(crate) struct Ring {
     want: Want,
     /// The source and target this ring was built for; a move in either remakes it.
     pub(crate) shrunk: Shrunk,
+    /// The bytes of one frame.
+    room: u64,
     /// What the pass converts into and the copy reads, and that size on the device.
     texture: Target,
     out_size: wgpu::Buffer,
@@ -119,20 +121,23 @@ impl Ring {
     }
 
     /// `held` where it reads `shrunk` already, else made anew for it.
-    fn ensure(held: &mut Option<Ring>, gpu: &Gpu, want: Want, shrunk: Shrunk) {
+    fn ensure(held: &mut Option<Ring>, gpu: &Gpu, want: Want, shrunk: Shrunk) -> Result<(), String> {
+        let room = Ring::room(gpu, want, shrunk.to)?;
         if held.as_ref().is_some_and(|ring| ring.shrunk == shrunk) {
-            return;
+            return Ok(());
         }
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         *held = Some(Ring {
             want,
             shrunk,
+            room,
             texture: Target::new(&gpu.device, "readback", shrunk.to, want.format(), usage),
             out_size: gpu.size_uniform("out_size", shrunk.to),
             free: Vec::new(),
             flight: VecDeque::new(),
             home: Arc::default(),
         });
+        Ok(())
     }
 
     /// Encode the reading of `source`, drawn at `at`. The copy is [`land`]ed once it is submitted;
@@ -141,10 +146,10 @@ impl Ring {
         if self.flight.len() == DEPTH {
             return None;
         }
-        let (size, room) = (self.texture.size, Ring::room(gpu, self.want, self.texture.size).ok()?);
+        let size = self.texture.size;
         self.free.extend(self.home.drain());
         self.free.truncate(DEPTH);
-        let buffer = self.free.pop().unwrap_or_else(|| gpu.buffer("readback", room, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
+        let buffer = self.free.pop().unwrap_or_else(|| gpu.buffer("readback", self.room, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
         gpu.blit(encoder, &gpu.blits[self.want as usize], source, &self.texture.view, &self.out_size);
         copy_out(encoder, &self.texture.texture, &buffer, size);
         let copied: Copied = (buffer, Arc::new(AtomicU8::new(PENDING)));
@@ -232,15 +237,14 @@ impl State {
         self.count = self.count.wrapping_add(1);
     }
 
-    /// What reads the output of input `slot`'s producer for a node.
+    /// What reads the output of input `slot`'s producer for a node. A refusal ends the reading of
+    /// this tick: a copy already encoded would never land, so every ring goes.
     pub(crate) fn download(&mut self, gpu: &Gpu, slot: usize, size: (u32, u32)) -> Result<&mut Ring, String> {
-        Ring::room(gpu, Want::Tap, size)?;
         if self.downloads.len() <= slot {
             self.downloads.resize_with(slot + 1, || None);
         }
-        let held = &mut self.downloads[slot];
-        Ring::ensure(held, gpu, Want::Tap, Shrunk { from: size, to: size });
-        Ok(held.as_mut().expect("made above"))
+        Ring::ensure(&mut self.downloads[slot], gpu, Want::Tap, Shrunk { from: size, to: size }).inspect_err(|_| self.downloads.clear())?;
+        Ok(self.downloads[slot].as_mut().expect("made above"))
     }
 
     /// What [`Self::download`]'s ring read of input `slot`, once the device answered.
@@ -321,7 +325,7 @@ impl State {
         for w in Want::ALL {
             let held = &mut self.reads[w as usize];
             match wants[w as usize] {
-                Some(to) => Ring::ensure(held, gpu, w, Shrunk { from: size, to }),
+                Some(to) => Ring::ensure(held, gpu, w, Shrunk { from: size, to })?,
                 None => *held = None,
             }
         }
@@ -440,12 +444,12 @@ impl Upload {
     /// `frame` as a picture on its way: a texture, or an array whose `[N]` is one row, whose
     /// `[H, W]` is gray, and whose `[H, W, C]` fills the channels it has, with alpha 1 where it
     /// has none. A color is over the scale that brings the frame's largest under 2^15, so a frame
-    /// past the half floats fits; an alpha stays as it is. `None` for a frame that is no picture,
-    /// or one past what the device can hold. It goes into `spare` where that has its size.
-    pub fn of(gpu: &Gpu, frame: &Data, spare: Option<Upload>) -> Option<Upload> {
+    /// past the half floats fits; an alpha stays as it is. It goes into the one of `spares` that
+    /// has its size. Refused: a frame that is no picture, or one past what the device can hold.
+    pub fn of(gpu: &Gpu, frame: &Data, spares: &mut Vec<Upload>) -> Result<Upload, String> {
         let ((width, height), channels, row, unit, bytes) = match frame.value() {
             Value::Texture(t) => {
-                let p = t.pixels().ok()?;
+                let p = t.pixels()?;
                 let unit = p.format.bytes_per_channel();
                 ((p.width as usize, p.height as usize), p.format.channels(), p.stride / unit, unit, &p.bytes)
             }
@@ -454,23 +458,24 @@ impl Upload {
                     [n] => ((n, 1), 1),
                     [h, w] => ((w, h), 1),
                     [h, w, c] if (1..=4).contains(&c) => ((w, h), c),
-                    _ => return None,
+                    _ => return Err(format!("a picture is [N], [H, W] or [H, W, 1 to 4], not {:?}", a.shape())),
                 };
                 (size, channels, size.0 * channels, 4, a.store())
             }
-            _ => return None,
+            _ => return Err("a picture is a texture or an array".into()),
         };
         let (most, limits) = (crate::plan::MAX_SIZE as usize, gpu.device.limits());
         let room = (HEAD + bytes.len()).next_multiple_of(4096) as u64;
         if width == 0 || height == 0 || width > most || height > most || room > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) {
-            return None;
+            return Err(format!("the graphics device takes no picture of {width} by {height} in {room} bytes"));
         }
         let (range, layout) = match frame.value() {
             Value::Array(a) => (range(a, channels), crate::montage::layout_of(frame)),
             _ => ([0.0, 1.0, channels as f32, 1.0], None),
         };
-        let mut up = spare.filter(|up| up.staging.size() == room).unwrap_or_else(|| Upload::new(gpu, room));
-        let mut into = up.staging.get_mapped_range_mut(..).ok()?;
+        let spare = spares.iter().position(|up| up.staging.size() == room).map(|at| spares.swap_remove(at));
+        let mut up = spare.unwrap_or_else(|| Upload::new(gpu, room));
+        let mut into = up.staging.get_mapped_range_mut(..).map_err(|e| format!("upload: {e}"))?;
         let words = [channels as u32, row as u32, u32::from(unit == 1), range[3].to_bits()];
         for (at, word) in words.iter().enumerate() {
             into.slice(at * 4..at * 4 + 4).copy_from_slice(&word.to_le_bytes());
@@ -478,7 +483,7 @@ impl Upload {
         into.slice(HEAD..HEAD + bytes.len()).copy_from_slice(bytes);
         drop(into);
         (up.size, up.range, up.layout) = ((width as u32, height as u32), range, layout);
-        Some(up)
+        Ok(up)
     }
 
     /// Encode the picture into `view`, of its size.

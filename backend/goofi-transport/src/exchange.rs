@@ -343,8 +343,8 @@ pub struct Served {
 }
 
 impl Served {
-    /// The child's frames in shared memory: how an array of a request is read, and one of an
-    /// answer sent.
+    /// The child's frames in shared memory: how a long frame of a request is read, and one
+    /// of an answer sent.
     pub fn pool(&self) -> &Arc<Pool> {
         &self.pool
     }

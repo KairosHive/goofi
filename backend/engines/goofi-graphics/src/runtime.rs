@@ -331,7 +331,10 @@ impl Runtime {
                         copies.extend(ring.read(&self.gpu, encoder, &view, t));
                         copied.push(slot);
                     }
-                    Err(why) => wrong = Some(why),
+                    Err(why) => {
+                        wrong = Some(why);
+                        break;
+                    }
                 },
             }
         }

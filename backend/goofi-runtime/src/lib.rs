@@ -516,7 +516,6 @@ pub fn spawn<E: Executor + 'static>(
                 binds: Vec::new(),
                 evaluated: IndexMap::new(),
                 errors: IndexMap::new(),
-                bad_inputs: IndexMap::new(),
                 fault: None,
                 stage: NodeStage::Setup,
                 pulsed: Vec::new(),
@@ -603,9 +602,7 @@ struct Runtime<E: Executor> {
     binds: Vec<Bind>,
     evaluated: IndexMap<ParamKey, Param>,
     errors: IndexMap<ParamKey, String>,
-    /// Per Array inbox whose newest frame did not decode: why. Cleared by a frame that does.
-    bad_inputs: IndexMap<usize, String>,
-    /// The fault last reported: the executor's, else the first bad inbox, else the recording's.
+    /// The fault last reported.
     fault: Option<NodeFault>,
     stage: NodeStage,
     /// The params a pulse raised, each lowered once a tick has passed since its raise.
@@ -623,11 +620,11 @@ struct Runtime<E: Executor> {
     hub: Arc<Hub>,
 }
 
-/// A payload as a frame: the `Data` it is, or the bytes it crossed as, decoded.
-fn decode(payload: Payload) -> Result<Data, String> {
+/// The frame a node takes off a wire: one made for the viewers alone is not for it.
+fn taken(payload: Payload) -> Option<Data> {
     match payload {
-        Payload::Data(frame) => Ok(frame),
-        Payload::Wire(bytes) => goofi_codec::decode(&bytes),
+        Payload::Data(frame) => Some(frame),
+        Payload::Wire(_) => None,
     }
 }
 
@@ -925,34 +922,19 @@ impl<E: Executor> Runtime<E> {
     /// every binding a frame reached is evaluated once.
     fn receive(&mut self) {
         let mut moved = false;
-        let (exec, bad) = (&mut self.exec, &mut self.bad_inputs);
         for s in &mut self.slots {
-            let Some(payload) = s.subscriber.receive() else { continue };
-            match decode(payload) {
-                Ok(frame) => {
-                    bad.shift_remove(&s.inbox);
-                    moved |= exec.arrive(s.inbox, s.wire, &frame);
-                }
-                Err(why) => {
-                    bad.insert(s.inbox, why);
-                }
-            }
+            let Some(frame) = s.subscriber.receive().and_then(taken) else { continue };
+            moved |= self.exec.arrive(s.inbox, s.wire, &frame);
         }
         if moved {
             self.shared.ask_settle();
         }
         let mut touched = Vec::new();
-        let mut undecodable = Vec::new();
         for (i, b) in self.binds.iter_mut().enumerate() {
             for (var, _, subscriber) in &mut b.streams {
-                match subscriber.receive().map(decode) {
-                    Some(Ok(frame)) => {
-                        b.expr.deliver(var, frame);
-                        touched.push(i);
-                    }
-                    Some(Err(why)) => undecodable.push((b.key.clone(), format!("`{var}` does not decode: {why}"))),
-                    None => {}
-                }
+                let Some(frame) = subscriber.receive().and_then(taken) else { continue };
+                b.expr.deliver(var, frame);
+                touched.push(i);
             }
         }
         touched.dedup();
@@ -963,17 +945,13 @@ impl<E: Executor> Runtime<E> {
                 self.evaluate(i, &mut pass);
             }
         }
-        for (key, why) in undecodable {
-            self.record_error(key, Some(why), &mut pass);
-        }
         self.report(pass);
         if moved || !self.binds.is_empty() {
             self.sync();
         }
     }
 
-    /// Report the stage and the fault the node wears, when either moved. The fault is the
-    /// executor's, else the first bad inbox.
+    /// Report the stage and the fault the node wears, when either moved.
     fn wear(&mut self) {
         let stage = self.exec.stage();
         if stage != self.stage {
@@ -981,14 +959,10 @@ impl<E: Executor> Runtime<E> {
             self.shared.report(self.uid, self.born, Status::Stage { stage });
         }
         let since = self.time.now();
-        let fault = match self.exec.fault() {
-            Some(Fault::Setup(msg)) => Some(NodeFault::Setup { msg, since }),
-            Some(Fault::Process(msg)) => Some(NodeFault::Process { msg, since }),
-            None => self
-                .bad_inputs
-                .first()
-                .map(|(inbox, why)| NodeFault::Process { msg: format!("input {inbox} does not decode: {why}"), since }),
-        };
+        let fault = self.exec.fault().map(|fault| match fault {
+            Fault::Setup(msg) => NodeFault::Setup { msg, since },
+            Fault::Process(msg) => NodeFault::Process { msg, since },
+        });
         let same = match (&self.fault, &fault) {
             (Some(a), Some(b)) => std::mem::discriminant(a) == std::mem::discriminant(b) && a.msg() == b.msg(),
             (None, None) => true,
