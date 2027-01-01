@@ -139,7 +139,7 @@ pub struct AppState {
     /// The node source roots beyond the patch's own, in precedence order: the shipped bundles, then
     /// each `--extra-nodes`. The patch's workspace is scanned last, and wins a name.
     pub roots: Vec<PathBuf>,
-    /// The private node library `$GOOFI_HOME/.goofi/custom/`, the ONE root goofi writes into. It beats a
+    /// The private node library, `custom/` of goofi's home, the ONE root goofi writes into. It beats a
     /// shipped node and loses to the open patch's own file.
     pub custom: PathBuf,
     /// The one reader of node files: what every scan registers from.

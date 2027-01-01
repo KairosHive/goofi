@@ -1,16 +1,17 @@
 #!/bin/sh
-# Install goofi, or update the goofi that is installed:
+# Install goofi, update it, or remove it:
 #
 #   curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.sh | sh
 #
-# It shows its plan and asks: proceed, customize or cancel. `sh -s -- -y` takes the plan as
-# shown and asks nothing. It unpacks the release's archive for this system, the distribution that
-# `goofi-dist` wrote, and writes one command that starts it. It starts nothing of goofi, which
-# makes what it needs in `~/.goofi` at its own start, and it changes nothing else: to remove
-# goofi, delete the two paths the plan names.
+# It finds the goofi that is installed, shows its plan and asks. With none it installs; with one
+# it updates or removes. `sh -s -- -y` takes the plan as shown and asks nothing, and
+# `sh -s -- --uninstall` removes. goofi is in two places. The program is the release's archive
+# for this system, the distribution that `goofi-dist` wrote: this script unpacks it and puts its
+# directory on the PATH of new terminals. The home is goofi's own: it makes what it needs there
+# at its start, and this script starts nothing of goofi.
 #
 #   GOOFI_INSTALL  the directory of the program (default ~/.local/share/goofi)
-#   GOOFI_BIN      the directory of the command (default ~/.local/bin, or ~/bin if PATH has it)
+#   GOOFI_HOME     goofi's home, which goofi reads too (default ~/.goofi)
 #   GOOFI_FROM     the URL of release files, not the latest release's
 set -eu
 
@@ -18,7 +19,7 @@ say() { printf '%s\n' "$*"; }
 step() { say "  $green$ok$off $*"; }
 note() { say "    $dim$dot $*$off"; }
 fail() {
-    say "  $red$no The installer stopped: goofi is as it was.$off" >&2
+    say "  $red$no The installer stopped.$off" >&2
     say "    $red$*$off" >&2
     exit 1
 }
@@ -34,8 +35,41 @@ ask() {
     IFS= read -r answer < /dev/tty || { say && say "  Nothing changed." && exit 0; }
     case ${answer:=$2} in "~" | "~/"*) answer=$HOME${answer#"~"} ;; esac
 }
-# The directory that the command `$1` starts goofi from, if this installer wrote it.
-launched() { sed -n 's|^exec "\(.*\)/goofi" "\$@"$|\1|p' "$1" 2> /dev/null; }
+
+# Put the program on the PATH of new terminals (`add`), or take it off (`remove`). Windows keeps
+# the PATH of a user in the registry; a variable that is set and removed tells the programs that
+# run. Elsewhere it is one line in the files that a shell of this user reads at its start: the
+# profile, the files of bash and zsh that exist, and the file of zsh where that is the shell.
+on_path() {
+    case $(uname -s) in
+        MINGW* | MSYS*)
+            dir=$(cygpath -w "$root") entries=
+            held=$(reg query 'HKCU\Environment' //v Path 2> /dev/null | tr -d '\r' | sed -n 's/^ *[Pp][Aa][Tt][Hh] *\(REG_[A-Z_]*\) */\1=/p')
+            set -f && IFS=';'
+            for entry in ${held#*=}; do [ -z "$entry" ] || [ "$entry" = "$dir" ] || entries="$entries;$entry"; done
+            set +f && unset IFS
+            [ "$1" = remove ] || entries=";$dir$entries"
+            kind=${held%%=*}
+            [ "${held#*=}" = "${entries#;}" ] || {
+                reg add 'HKCU\Environment' //v Path //t "${kind:-REG_EXPAND_SZ}" //d "${entries#;}" //f > /dev/null
+                setx GOOFI_PATH_CHANGED 1 > /dev/null && reg delete 'HKCU\Environment' //v GOOFI_PATH_CHANGED //f > /dev/null
+            }
+            ;;
+        *)
+            line="case \":\$PATH:\" in *\":$root:\"*) ;; *) export PATH=\"$root:\$PATH\" ;; esac # goofi"
+            zsh=${ZDOTDIR:-$HOME}/.zshrc
+            for file in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$zsh"; do
+                [ -f "$file" ] || [ "$file" = "$HOME/.profile" ] || { [ "$file" = "$zsh" ] && [ "$(basename "${SHELL-}")" = zsh ]; } || continue
+                kept=$(grep -vxF "$line" "$file" 2> /dev/null || :)
+                [ "$1" = remove ] || kept="${kept:+$kept
+}$line"
+                # Written through the file, which can be a link to where the user keeps it. A
+                # file that held this line alone goes.
+                [ "$kept" = "$(cat "$file" 2> /dev/null)" ] || { [ -n "$kept" ] && printf '%s\n' "$kept" > "$file" || rm -f "$file"; }
+            done
+            ;;
+    esac
+}
 
 # The banner of `goofi` (`goofi_cli::screen`), in the marks and colors of its screen.
 banner() {
@@ -65,11 +99,12 @@ ART
 }
 
 main() {
-    yes=
+    yes='' uninstall=''
     for arg in "$@"; do
         case $arg in
             -y | --yes) yes=1 ;;
-            *) say "usage: install.sh [-y]" >&2 && exit 2 ;;
+            --uninstall) uninstall=1 ;;
+            *) say "usage: install.sh [-y] [--uninstall]" >&2 && exit 2 ;;
         esac
     done
     cyan='' green='' red='' dim='' off='' ok=+ no=x dot=-
@@ -85,6 +120,19 @@ main() {
     banner
 
     [ -n "$yes" ] || (: < /dev/tty) 2> /dev/null || fail "no terminal to ask at: run it with -y to take the plan as shown"
+    # The goofi that is installed: where the variable says, else the one that PATH finds, else
+    # one in the default place. A goofi is a directory that holds its toolchain: the rule of
+    # the program itself.
+    found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=
+    root=${GOOFI_INSTALL:-${found:-$HOME/.local/share/goofi}} home=${GOOFI_HOME:-$HOME/.goofi}
+    root=${root%/} home=${home%/}
+    old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
+    [ -n "$uninstall" ] || plan
+    [ -z "$uninstall" ] || remove
+}
+
+# Show what an install or an update does, and ask. The answer is to install, to remove or to stop.
+plan() {
     case $(uname -s)-$(uname -m) in
         Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
         Darwin-arm64) target=aarch64-apple-darwin ;;
@@ -93,49 +141,31 @@ main() {
     esac
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
     new=$(curl -fsSL "$from/version") || fail "could not read $from/version"
-
-    # The goofi that is installed: the one that the command starts, on PATH or in its default
-    # place, else one in the default place.
-    bin=$HOME/.local/bin
-    case :$PATH: in *":$bin:"*) ;; *":$HOME/bin:"*) bin=$HOME/bin ;; esac
-    for command in "$(command -v goofi 2> /dev/null)" "$bin/goofi"; do
-        held=$(launched "$command") && [ -n "$held" ] && bin=$(dirname "$command") && break
-    done
-    root=${GOOFI_INSTALL:-${held:-$HOME/.local/share/goofi}} bin=${GOOFI_BIN:-$bin}
-
     while :; do
-        root=${root%/} bin=${bin%/}
-        # A goofi by the rule of the program itself: the directory that holds its toolchain.
-        old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
         case $old in
-            '') say "  Install goofi $new" && default=1 ;;
-            "$new") say "  goofi $new is installed. Install it again?" && default=3 ;;
-            *) say "  Replace goofi $old with $new" && default=1 ;;
+            '') say "  Install goofi $new" && first=Install second=Customize default=1 ;;
+            "$new") say "  goofi $new is installed, and it is the newest." && first="Install it again" second=Uninstall default=3 ;;
+            *) say "  goofi $old is installed. The newest is $new." && first=Update second=Uninstall default=1 ;;
         esac
-        note "the program   $(shown "$root")"
-        note "the command   $(shown "$bin/goofi")"
-        note "your files    ~/.goofi, which this leaves as they are"
+        note "the program   $(shown "$root"), on the PATH of new terminals"
+        note "its home      $(shown "$home"), which goofi fills at its first start"
         [ -z "$old" ] || note "stop goofi first, if it runs"
-        [ -n "$yes" ] || printf '\n  1) Proceed\n  2) Customize\n  3) Cancel\n'
+        [ -n "$yes" ] || printf '\n  1) %s\n  2) %s\n  3) Cancel\n' "$first" "$second"
         ask "  Your choice [$default]: " "$default"
-        case $answer in
-            1) break ;;
-            2)
-                ask "    The directory of the program [$(shown "$root")]: " "$root" && root=$answer
-                ask "    The directory of the command [$(shown "$bin")]: " "$bin" && bin=$answer
-                say
-                ;;
+        case $answer:$second in
+            1:*) break ;;
+            2:Uninstall) say && remove && return ;;
+            2:*) ask "    The directory of the program [$(shown "$root")]: " "$root" && root=${answer%/} && say ;;
             *) say "  Nothing changed." && exit 0 ;;
         esac
+        old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
     done
     case $root in /* | [A-Za-z]:*) ;; *) root=$PWD/$root ;; esac
-    case $bin in /* | [A-Za-z]:*) ;; *) bin=$PWD/$bin ;; esac
-    # Nothing that this installer did not make is replaced or removed.
-    case $root in *[\"\`\$\\]*) fail "write the directory with no quote, dollar or backslash (on Windows, with /): $root" ;; esac
+    # Nothing that this installer did not make is replaced. The directory is written into a
+    # shell's file and into PATH.
+    case $root in *[\"\`\$\\\;]* | /*:*) fail "write the directory with no quote, dollar, semicolon, colon or backslash (on Windows, with /): $root" ;; esac
     [ -n "$old" ] || [ ! -e "$root" ] || fail "$root exists and is not a goofi: name another directory"
     [ ! -e "$root.new" ] && [ ! -e "$root.old" ] || fail "$root.new or $root.old exists: remove it, or name another directory"
-    { [ ! -e "$bin/goofi" ] && [ ! -L "$bin/goofi" ]; } || [ -n "$(launched "$bin/goofi")" ] || fail "$bin/goofi exists and is not this installer's: name another directory"
-    case $bin/goofi/ in "$root"/*) false ;; esac && mkdir -p "$bin" && [ -w "$bin" ] || fail "the command cannot be written in $bin"
 
     # Unpacked beside its place and moved there whole: a download that fails changes nothing.
     trap 'rm -rf "$root.new"' EXIT
@@ -148,11 +178,32 @@ main() {
     [ -z "$old" ] || mv "$root" "$root.old" || fail "could not replace $root: stop the goofi that runs from it"
     mv "$root.new" "$root" || { [ -z "$old" ] || mv "$root.old" "$root"; fail "could not write $root"; }
     rm -rf "$root.old"
-    printf '#!/bin/sh\nexec "%s/goofi" "$@"\n' "$root" > "$bin/goofi"
-    chmod +x "$bin/goofi"
+    on_path add
     step "goofi $new is installed"
-    [ "$(launched "$(command -v goofi 2> /dev/null)")" = "$root" ] && note "start it: goofi" || note "start it: $(shown "$bin/goofi")   (your PATH does not find it)"
-    [ "$old" = "$new" ] || note "its first start makes its Python environments in ~/.goofi: it needs the network"
+    [ "$found" = "$root" ] && note "start it: goofi" || note "start it in a new terminal: goofi   (in this one: $(shown "$root/goofi"))"
+    [ "$old" = "$new" ] || note "its first start makes its Python environments in $(shown "$home"): it needs the network"
+}
+
+# Remove goofi: the program, its place on PATH, and what goofi made in its home. The files of
+# the user stay, unless the user says otherwise at the terminal.
+remove() {
+    made=$home/runtime
+    [ -n "$old" ] || [ -d "$made" ] || { say "  No goofi is installed in $(shown "$root")." && exit 0; }
+    say "  Remove goofi${old:+ $old}"
+    [ -z "$old" ] || note "the program   $(shown "$root"), and its place on PATH"
+    note "what goofi made in its home   $(shown "$made")"
+    note "stop goofi first, if it runs"
+    all=n
+    # Never a directory that holds the user's own home, whatever the variable names.
+    case $HOME/ in "$home"/*) ;; *) ask "  Remove your files in $(shown "$home") too: your nodes, recordings and settings? [y/N]: " n && all=$answer ;; esac
+    [ -z "$old" ] || rm -rf "$root" || fail "could not remove $root: stop the goofi that runs from it"
+    on_path remove
+    case $all in
+        [Yy]*) rm -rf "$home" || fail "could not remove $home" ;;
+        *) rm -rf "$made" || fail "could not remove $made" ;;
+    esac
+    step "goofi is removed"
+    case $all in [Yy]*) ;; *) [ ! -d "$home" ] || note "your files stay in $(shown "$home")" ;; esac
 }
 
 main "$@"

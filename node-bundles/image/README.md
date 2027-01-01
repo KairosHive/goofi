@@ -17,7 +17,7 @@ and `model/precision` fp16 or fp32. The model computes 4x internally, then reduc
 the result for 2x.
 
 With `model/weights` empty, the first start downloads the published checkpoint
-into `$GOOFI_HOME/.goofi/models/realesr-general-x4v3.pth` and verifies its
+into `models/realesr-general-x4v3.pth` of goofi's home (`~/.goofi`) and verifies its
 SHA-256 checksum. Later starts read that file. Set `model/weights` to an
 absolute path to use another copy of the same checkpoint.
 

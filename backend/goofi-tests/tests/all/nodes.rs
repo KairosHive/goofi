@@ -280,7 +280,7 @@ fn a_rust_node_links_what_the_compiler_calls_and_a_thread_local_of_its_own() {
     holds(&g, local, 0.5);
 }
 
-/// The private library: `$GOOFI_HOME/.goofi/custom/`, the one root goofi writes into. A node
+/// The private library: `custom/` of goofi's home, the one root goofi writes into. A node
 /// written in a patch is MOVED there, the patch stops holding it, a `.gfi` still carries it, and
 /// a machine that already has it runs the library's copy — which is what lets an edit there
 /// reach every patch that uses it.

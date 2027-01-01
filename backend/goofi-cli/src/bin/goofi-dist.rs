@@ -1,6 +1,8 @@
-//! `goofi-dist <dir>`: the release files of the `goofi` built beside this program, a checkout's
-//! build. They are the distribution (`layout::Dist`) as one archive named by the system's
-//! triple, and `version`: what `install.sh` fetches.
+//! `goofi-dist <dir> [<sign>...]`: the release files of the `goofi` built beside this program, a
+//! checkout's build. They are the distribution (`layout::Dist`) as one archive named by the
+//! system's triple, and `version`: what `install.sh` fetches. `<sign>` is the command that signs
+//! the files given after it, as the publisher: `signtool sign ...` on Windows, `codesign ...` on
+//! macOS. It signs every file that the system loads as code.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,8 +17,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let screen = Screen::begin();
     let done = match args.as_slice() {
-        [out] => release(out.as_ref()),
-        _ => Err("usage: goofi-dist <dir>".to_string()),
+        [out, sign @ ..] => release(out.as_ref(), sign),
+        _ => Err("usage: goofi-dist <dir> [<sign>...]".to_string()),
     };
     match &done {
         Ok(()) => screen.ready("The release files are written"),
@@ -26,13 +28,17 @@ fn main() {
 }
 
 /// Write the release files to `out`, which must not exist.
-fn release(out: &Path) -> Result<(), String> {
+fn release(out: &Path, sign: &[String]) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     if out.exists() {
         return Err(format!("{} exists: name a directory that does not", out.display()));
     }
     let (name, version) = (format!("goofi-{}", host_triple()?), format!("{}\n", layout::VERSION));
     dist(&out.join(&name))?;
+    if !sign.is_empty() {
+        progress::report("Signing the code");
+        signed(&out.join(&name), sign)?;
+    }
     progress::report("Packing the archive");
     std::fs::write(out.join(&name).join("version"), &version).map_err(io)?;
     // Every name is relative to `out`: a tar that reads `C:` as a host sees no drive.
@@ -104,11 +110,57 @@ fn dist(out: &Path) -> Result<(), String> {
         }
         run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
     }
-    // The goofi wheel alone: uv fetches the interpreters and what the wheel needs at a start.
+    // The goofi wheel: a start fetches the interpreters and what the wheel needs.
     let wheel = python::wheel_in(&ensure_wheel(&python::interpreter(PythonEnv::Nodes)?)?)?;
     let held = dist.wheels();
     std::fs::create_dir_all(&held).and_then(|()| std::fs::copy(&wheel, held.join(wheel.file_name().unwrap_or_default()))).map_err(io)?;
+    // Windows: numpy too, for each environment. Its files of PyPI carry no signature, and Smart
+    // App Control opens none of them: the release signs these.
+    for env in PythonEnv::ALL.into_iter().filter(|_| cfg!(windows)) {
+        let base = layout::venv_prefix(&runtime.python(env)).ok_or("an environment names no install")?.join("python.exe");
+        let version = query(&python::interpreter(env)?, "import numpy;print(numpy.__version__)").ok_or("an environment holds no numpy")?;
+        let mut fetch = Command::new(base);
+        fetch.args(["-m", "pip", "--isolated", "--disable-pip-version-check", "download", "--no-deps", "--only-binary", ":all:", "-d"]).arg(&held).arg(format!("numpy=={version}"));
+        run(&mut fetch, "fetch numpy's wheel")?;
+    }
     Ok(())
+}
+
+/// Sign every file of the distribution at `out` that the system loads as code, with the command
+/// `sign` and the files after it: a Windows or a macOS program or library, by its first bytes,
+/// in the tree and in each wheel. The interpreter's libraries on Windows carry their makers'
+/// signatures.
+fn signed(out: &Path, sign: &[String]) -> Result<(), String> {
+    fn code(dir: &Path, found: &mut Vec<PathBuf>) {
+        for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let mut magic = [0u8; 4];
+            if path.is_dir() {
+                code(&path, found);
+            } else if std::fs::File::open(&path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic)).is_ok()
+                && (magic.starts_with(b"MZ") || [[0xcf, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe]].contains(&magic))
+                && !(cfg!(windows) && interpreter_library(&path))
+            {
+                found.push(path);
+            }
+        }
+    }
+    let io = |e: std::io::Error| format!("{}: {e}", out.display());
+    let wheels = layout::Dist::at(out).wheels();
+    let unpacked = out.with_extension("wheels");
+    // A wheel names the hash of each file, so `wheel` unpacks it and packs it again.
+    for wheel in std::fs::read_dir(&wheels).map_err(io)?.flatten().map(|e| e.path()) {
+        run(python::uv(["tool", "run", "wheel", "unpack", "-d"]).arg(&unpacked).arg(&wheel), "unpack a wheel")?;
+    }
+    let mut files = Vec::new();
+    code(out, &mut files);
+    code(&unpacked, &mut files);
+    for files in files.chunks(40) {
+        run(Command::new(&sign[0]).args(&sign[1..]).args(files), "sign the code")?;
+    }
+    for tree in std::fs::read_dir(&unpacked).map_err(io)?.flatten().map(|e| e.path()) {
+        run(python::uv(["tool", "run", "wheel", "pack", "-d"]).arg(&wheels).arg(&tree), "pack a wheel")?;
+    }
+    std::fs::remove_dir_all(&unpacked).map_err(io)
 }
 
 /// The triple of this system's toolchain, asked of `rustc`.

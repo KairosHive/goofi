@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The gate of the release files (`goofi-dist <dir>`): `install.sh` installs them in a home of
-# its own, as a user does. Then, on a PATH whose build tools, uv, node, npm, git, pip and python
+# its own, as a user does, and a new terminal finds the program. Then, on a PATH whose build
+# tools, uv, node, npm, git, pip and python
 # are decoys, and under variables that name a foreign Python and a foreign uv config, goofi
 # starts three times, builds two Rust nodes the user wrote and loads a Python node. Its first
 # start fetches the two Pythons and numpy into the home: the gate needs the network. It runs no
 # decoy, reads no site-packages of the user, leaves no directory of those tools in the home, and
 # keeps no cache entry that its last run did not use. It writes nothing into the distribution.
-# The installer then updates it, and it starts again with what it made in the home gone.
+# The installer then updates it, and it starts again in a home that `GOOFI_HOME` names, where it
+# makes everything anew. The installer then removes it: the program, its place on PATH and what
+# goofi made in that home go, and the user's files stay.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
@@ -22,12 +25,26 @@ esac
 # needs it writable: an early end gives that back.
 trap '[ ! -d "$home/.local/share/goofi" ] || chmod -R u+w "$home/.local/share/goofi"; rm -rf "$home"' EXIT
 
-# Its places are named: the installer would else update a goofi that this machine's PATH holds.
+# Its place is named: the installer would else update a goofi that this machine's PATH holds.
+# The shell is one with no file of its own here, so the profile alone takes the PATH.
 install() {
-    HOME="$home" GOOFI_INSTALL="$home/.local/share/goofi" GOOFI_BIN="$home/.local/bin" GOOFI_FROM="$from" sh "$(dirname "$0")/../install.sh" -y
+    env -u GOOFI_HOME -u ZDOTDIR HOME="$home" SHELL=/bin/sh GOOFI_INSTALL="$home/.local/share/goofi" GOOFI_FROM="$from" "$@" sh "$(dirname "$0")/../install.sh" -y $uninstall
 }
+# The directory that a new terminal of this home finds goofi in: Windows keeps the PATH of the
+# user in the registry, and a login shell reads the profile elsewhere.
+found() {
+    case "$(uname -s)" in
+        Darwin | Linux) HOME="$home" sh -l -c 'command -v goofi' 2> /dev/null | sed 's|/goofi$||' ;;
+        *) reg query 'HKCU\Environment' //v Path | tr -d '\r' | tr ';' '\n' | grep -iF "$(cygpath -w "$home")" | sed 's/^ *Path *REG_[A-Z_]* *//' | cygpath -m -f - ;;
+    esac
+}
+uninstall=
 install
-dist=$(cd "$home/.local/share/goofi" && pwd -P) bin=$(cd "$home/.local/bin" && pwd -P)
+dist=$(cd "$home/.local/share/goofi" && pwd -P)
+if [ "$(found)" != "$dist" ] && [ "$(found)" != "$home/.local/share/goofi" ]; then
+    echo "dist: a new terminal does not find goofi in $dist, but in: $(found)"
+    exit 1
+fi
 mkdir -p "$home/.goofi/custom" "$home/decoy"
 # The distribution holds what goofi cannot make, and no start writes into it: its files are not
 # writable (where the system holds this user to that), and none is dated after this mark.
@@ -89,12 +106,12 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating the Python" "$hom
     echo "dist: goofi did not start twice, or made its environments again at the second start"
     exit 1
 fi
-# The third start is by the command the installer wrote, with its directory on PATH for this
-# start alone. It builds nothing, and its caches hold what the
+# The third start is by the program's name, with its directory on PATH as a new terminal has
+# it. It builds nothing, and its caches hold what the
 # run before it used and no more: every memo of the first run, the build of the node that stayed
 # and the second build of the node that changed. The sweep is for a goofi alone: no other runs
 # on this machine.
-if ! (path=$path:$bin && boot goofi) || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+if ! (path=$path:$dist && boot goofi) || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start by its command, or the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
     exit 1
@@ -119,7 +136,7 @@ fi
 # The interpreter's library is the distribution's, not the install the build linked against.
 case "$(uname -s)" in
     Linux) lib=$(ldd "$dist/goofi" | grep libpython || true) ;;
-    Darwin) lib=$(HOME="$home" DYLD_PRINT_LIBRARIES=1 "$dist/goofi" help 2>&1 | grep libpython || true) ;;
+    Darwin) lib=$(otool -L "$dist/goofi" | grep libpython | grep -v '@loader_path/' || true) && lib=${lib:-$dist} ;;
     *) lib=$dist ;;
 esac
 if [ "${lib#*"$dist"/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
@@ -128,7 +145,7 @@ if [ "${lib#*"$dist"/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
 fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/.local/bin" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
 # builds of the user's nodes alone. A start writes nothing beside a shipped node file.
@@ -140,18 +157,28 @@ if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/nodes > /dev/null;
     exit 1
 fi
 # The installer updates the goofi that is installed, here one that names an older version. And
-# what a start makes, goofi makes again: with the home's runtime gone it starts as the first
-# time, now with the decoys of the user's site-packages in place.
+# what a start makes, goofi makes again: in a home that the variable names it starts as the
+# first time, now with the decoys of the user's site-packages in place, and writes nothing
+# into the home of before.
 chmod -R u+w "$dist" && echo 0 > "$dist/version" && install
-rm -rf "$home/.goofi/runtime"
-if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$bin && boot goofi) || ! grep -q "Creating the Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
-    cat "$home/.goofi/boot.log"
-    echo "dist: the installer did not update goofi, or goofi did not start again with the home's runtime gone"
+other=$home/other && mkdir "$other" && cp -R "$home/.goofi/custom" "$other/custom" && touch "$home/held"
+if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$dist && goofi GOOFI_HOME="$other" GOOFI_BOOT_ONLY=1 goofi --headless > "$other/boot.log" 2>&1 < /dev/null) \
+    || ! grep -q "Creating the Python" "$other/boot.log" || ! grep -q "node types:.*signal:DistPython" "$other/boot.log" || [ -n "$(find "$home/.goofi" -newer "$home/held")" ]; then
+    cat "$other/boot.log"
+    echo "dist: the installer did not update goofi, or goofi did not start in the home that GOOFI_HOME names, or wrote into another"
     exit 1
 fi
 if [ -e "$home/decoy/ran" ]; then
     echo "dist: goofi ran a tool of the machine:"
     cat "$home/decoy/ran"
+    exit 1
+fi
+# The installer removes goofi: the program, its place on PATH and what goofi made in the home
+# that the variable names. The user's files there stay, and so does the home of before.
+uninstall=--uninstall && install GOOFI_HOME="$other"
+if [ -e "$dist" ] || [ -n "$(found)" ] || [ -e "$other/runtime" ] || [ ! -f "$other/custom/PluginNumber.rs" ] || [ ! -d "$home/.goofi/runtime" ]; then
+    echo "dist: the installer did not remove goofi, or removed files of the user: found '$(found)'"
+    ls -A "$home" "$other" "$home/.local/share"
     exit 1
 fi
 echo "dist: passed"

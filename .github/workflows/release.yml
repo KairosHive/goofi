@@ -1,12 +1,14 @@
 name: Release
 
-# A tag `v<version>` publishes that version: each system's distribution, built in the release
-# profile and passed through the gate that CI runs, then one release with every file that
-# `install.sh` fetches. A run by hand builds and gates the same, and publishes nothing.
+# A tag `v<version>` on main publishes that version: each system's distribution, built in the
+# release profile, signed, and passed through its gates, then one release with every file that
+# `install.sh` fetches. A run by hand builds, signs and gates the same with a test identity,
+# and publishes nothing.
 # No compiler cache: a tag's cache is read by no later run.
 on:
   push:
     tags: ['v*']
+    branches: ['claude/happy-ride-ve18ti']
   workflow_dispatch:
 
 defaults:
@@ -19,6 +21,7 @@ env:
 jobs:
   distribution:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -28,7 +31,32 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           targets: --release --bins --exclude goofi-tests
-      - run: target/release/goofi-dist target/dist && bash tests/dist.sh target/dist
+      # Who signs the code, as the command that `goofi-dist` runs. Linux has no signature that
+      # the system reads. A run by hand signs as a test identity: on Windows a certificate made
+      # here, which `tests/sac.ps1` puts in its policy in the place of the publisher's, and on
+      # macOS the ad hoc one, with the hardened runtime that a notarized program has. A tag signs
+      # as goofi's publisher. No such identity is set up (`roadmap/distribution.md`), so a tag
+      # stops here and publishes nothing.
+      - name: The signing identity
+        run: |
+          case $RUNNER_OS-$GITHUB_REF_TYPE in
+              Linux-*) ;;
+              *-tag) echo "::error::no publisher identity is set up for $RUNNER_OS: roadmap/distribution.md names what a release needs" && exit 1 ;;
+              Windows-*)
+                  powershell -NoProfile -Command '(New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=goofi-test" -CertStoreLocation Cert:\CurrentUser\My).Thumbprint' > thumbprint
+                  kit=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | tail -1) && cygpath -w "$kit" >> "$GITHUB_PATH"
+                  echo "SIGN=signtool sign /q /fd SHA256 /sha1 $(tr -d '\r\n' < thumbprint)" >> "$GITHUB_ENV" ;;
+              macOS-*) echo "SIGN=codesign --force --options runtime --entitlements .github/entitlements.plist --sign -" >> "$GITHUB_ENV" ;;
+          esac
+      # The arguments of the signing command are not paths: Git Bash leaves them as they are.
+      - name: The release files
+        run: MSYS_NO_PATHCONV=1 target/release/goofi-dist target/dist $SIGN
+      - name: The gate of the release files
+        run: bash tests/dist.sh target/dist
+      - name: The gate of Smart App Control
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: tests/sac.ps1 -Files target/dist -Unsigned target/release/goofi.exe
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
@@ -37,7 +65,7 @@ jobs:
 
   # One release, made whole: `releases/latest` never names a version that lacks a system's archive.
   publish:
-    if: github.event_name == 'push'
+    if: github.ref_type == 'tag'
     needs: distribution
     runs-on: ubuntu-latest
     permissions:
@@ -48,7 +76,9 @@ jobs:
         with:
           path: files
           merge-multiple: true
+      # A release is a commit of main with the version that its tag names.
       - run: |
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)" != diverged ] || { echo "the tag $GITHUB_REF_NAME is not on main"; exit 1; }
           [ "v$(cat files/version)" = "$GITHUB_REF_NAME" ] || { echo "the tag $GITHUB_REF_NAME is not the version $(cat files/version)"; exit 1; }
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes files/* install.sh
         env:

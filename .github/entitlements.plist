@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the signed programs of a macOS distribution may do under the hardened runtime. -->
+<plist version="1.0">
+<dict>
+	<!-- A node that the user builds and the modules of a fetched Python carry no signature of goofi's publisher. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<!-- The audio engine records from an input device. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

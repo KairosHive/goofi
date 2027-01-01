@@ -30,13 +30,16 @@ $env:UV_CACHE_DIR = "$work\cache"
 & $uv pip install --python "$work\expressions\Scripts\python.exe" 'numpy>=2,<3' 2>&1 | Select-Object -Last 3 | Out-String | Write-Host
 $reqs = Get-ChildItem node-bundles -Filter requirements.txt -Recurse -Depth 1 | ForEach-Object { '-r'; $_.FullName }
 & $uv pip install --python "$work\nodes\Scripts\python.exe" 'numpy>=2,<3' 2>&1 | Select-Object -Last 2 | Out-String | Write-Host
-& $uv pip install --python "$work\nodes\Scripts\python.exe" @reqs 2>&1 | Select-Object -Last 6 | Out-String | Write-Host
+
 & $uv python install 3.12.13 2>&1 | Out-String | Write-Host
 & $uv venv --managed-python --python 3.12.13 "$work\managedenv" 2>&1 | Out-String | Write-Host
 $managed = (Get-ChildItem "$work\managed" -Recurse -Filter python.exe | Select-Object -First 1).FullName
 $rustc = (Get-Command rustc.exe -ErrorAction SilentlyContinue).Source
 $sysroot = if ($rustc) { (& rustc --print sysroot) } else { '' }
 $realrustc = "$sysroot\bin\rustc.exe"
+$git = 'C:\Program Files\Git'
+foreach ($f in "$git\bin\bash.exe", "$git\usr\bin\bash.exe", "$git\usr\bin\msys-2.0.dll", "$git\usr\bin\tar.exe", "$git\usr\bin\sh.exe", "$git\cmd\git.exe", "$git\mingw64\bin\curl.exe", "$git\clangarm64\bin\curl.exe") { if (Test-Path $f) { Say "signature: $f :: $(Status $f)" } else { Say "absent: $f" } }
+Say "git: $((& "$git\cmd\git.exe" --version) -join ' ')"
 foreach ($f in $psf, $psft, "$work\nodes\Scripts\python.exe", "$work\expressions\Scripts\python.exe", "$work\managedenv\Scripts\python.exe", $uv, $managed, $realrustc) { Say "signature: $f :: $(Status $f)" }
 
 Set-Content "$work\load.py" @'
@@ -86,6 +89,8 @@ function Round([string]$label) {
     Try-Run "$label, PowerShell language mode" { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode; [Environment]::GetEnvironmentVariable(\"Path\", \"User\").Length' }
     Try-Run "$label, reg" { & reg.exe query 'HKCU\Environment' /v Path }
     Try-Run "$label, Git Bash" { & 'C:\Program Files\Git\bin\bash.exe' -c 'uname -s; curl --version | head -1; tar --version | head -1; command -v reg setx cygpath' }
+    Try-Run "$label, Git's own bash" { & "$git\usr\bin\bash.exe" -c 'echo ok' }
+    Try-Run "$label, Git's sh with a script" { & "$git\usr\bin\sh.exe" -c 'uname -s; command -v curl tar reg setx cygpath' }
     Try-Run "$label, curl and tar of Windows" { & "$env:SystemRoot\System32\curl.exe" --version; & "$env:SystemRoot\System32\tar.exe" --version }
     Start-Sleep -Seconds 3
     $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3076, 3077, 3091, 3092; StartTime = $t } -ErrorAction SilentlyContinue)

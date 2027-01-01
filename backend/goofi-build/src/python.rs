@@ -10,12 +10,51 @@ use goofi_supervisor::{child, progress};
 
 /// The interpreter of `env`, in uv's spelling. The expressions' is free-threaded, the one the
 /// program embeds, and `.cargo/pyo3.cfg` describes it to pyo3. The nodes' has the GIL, which
-/// every package has a wheel for.
+/// every package has a wheel for. Windows takes the Foundation's builds ([`foundation`]), and
+/// its last build of 3.12 is 3.12.10.
 pub fn pin(env: PythonEnv) -> &'static str {
     match env {
         PythonEnv::Expressions => "3.14.6t",
+        PythonEnv::Nodes if cfg!(windows) => "3.12.10",
         PythonEnv::Nodes => "3.12.13",
     }
+}
+
+/// The Python `pin` that the Python Software Foundation builds for Windows, or `None` where uv
+/// fetches the Python. Smart App Control runs the Foundation's files, which carry its signature,
+/// and no file of a Python that uv fetches. It is the Foundation's package of NuGet, unpacked
+/// among the runtime's Pythons and moved to its place whole.
+fn foundation(pin: &str) -> Result<Option<PathBuf>, String> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let installs = layout::runtime().python_installs();
+    let (install, archive, unpacked) = (installs.join(pin), installs.join(format!("{pin}.zip")), installs.join(format!("{pin}.new")));
+    if !install.join("python.exe").is_file() {
+        progress::report(format!("Fetching Python {pin}"));
+        let io = |e: std::io::Error| format!("{}: {e}", install.display());
+        let _ = std::fs::remove_dir_all(&unpacked);
+        std::fs::create_dir_all(&unpacked).map_err(io)?;
+        let (package, version) = pin.strip_suffix('t').map_or(("python", pin), |version| ("python-freethreaded", version));
+        let url = format!("https://api.nuget.org/v3-flatcontainer/{package}/{version}/{package}.{version}.nupkg");
+        run(layout::command(Tool::Curl).args(["-fsSL", "-o"]).arg(&archive).arg(url), &format!("fetch Python {pin}"))?;
+        run(layout::command(Tool::Tar).arg("-xf").arg(&archive).arg("-C").arg(&unpacked).arg("tools"), &format!("unpack Python {pin}"))?;
+        std::fs::rename(unpacked.join("tools"), &install).and_then(|()| std::fs::remove_dir(&unpacked)).and_then(|()| std::fs::remove_file(&archive)).map_err(io)?;
+    }
+    Ok(Some(install.join("python.exe")))
+}
+
+/// `uv pip install` into `py` of what goofi itself runs on. A distribution that holds a numpy
+/// wheel (the one for Windows, where the release signs numpy's files) takes every package from
+/// its wheels and none from an index.
+fn install_own(py: &Path) -> Command {
+    let mut cmd = uv(["pip", "install", "--python"]);
+    cmd.arg(py);
+    let numpy = |wheels: &PathBuf| std::fs::read_dir(wheels).is_ok_and(|mut held| held.any(|file| file.is_ok_and(|file| file.file_name().to_string_lossy().starts_with("numpy-"))));
+    if let Some(wheels) = layout::dist().map(|dist| dist.wheels()).filter(numpy) {
+        cmd.arg("--no-index").arg("--find-links").arg(wheels);
+    }
+    cmd
 }
 
 /// What an expression reads besides the standard library. A node's environment takes numpy as
@@ -94,13 +133,18 @@ pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
                 return Err(kept(env, &venv));
             }
             progress::report(format!("Creating the Python {pin} environment for {}", env.name()));
-            run(uv(["venv", "--managed-python", "--python", pin]).arg(&venv), &format!("create {}", venv.display()))?;
+            let mut make = uv(["venv"]);
+            match foundation(pin)? {
+                Some(python) => make.arg("--python").arg(python),
+                None => make.args(["--managed-python", "--python", pin]),
+            };
+            run(make.arg(&venv), &format!("create {}", venv.display()))?;
             layout::venv_python(&venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))?
         }
     };
     match env {
         // uv answers a satisfied requirement without the network.
-        PythonEnv::Expressions => install(env, &[NUMPY.to_string()], false)?,
+        PythonEnv::Expressions => run(install_own(&py).arg(NUMPY), "install numpy into expressions")?,
         PythonEnv::Nodes => {
             let wheels = match layout::dist() {
                 Some(dist) => dist.wheels(),
@@ -130,7 +174,7 @@ pub fn create(env: PythonEnv) -> Result<(), String> {
 pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
     match (packages.is_empty(), env) {
         (false, _) => install(env, packages, true),
-        (true, PythonEnv::Expressions) => install(env, &[NUMPY.to_string()], true),
+        (true, PythonEnv::Expressions) => run(install_own(&interpreter(env)?).args(["--upgrade", NUMPY]), "update numpy in expressions"),
         (true, PythonEnv::Nodes) => {
             let mut cmd = pip_install(&interpreter(env)?, &requirements(&layout::bundle_dirs()), false)?;
             run(cmd.args(["--upgrade", NUMPY]), "update the nodes' packages")
@@ -203,7 +247,7 @@ fn install_wheel(venv: &Path, py: &Path, wheel: &Path) -> Result<(), String> {
         return Ok(());
     }
     progress::report("Installing the goofi wheel");
-    run(uv(["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel), "install the goofi wheel")?;
+    run(install_own(py).arg("--reinstall").arg(wheel), "install the goofi wheel")?;
     std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))
 }
 

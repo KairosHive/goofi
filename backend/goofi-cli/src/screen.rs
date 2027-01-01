@@ -306,13 +306,14 @@ fn under(line: String) {
     }
 }
 
-/// A folder as the screen names it: under `.goofi` by its path from there, else from `~`.
+/// A folder as the screen names it: under goofi's home by its path from there, else from `~`.
 fn shown(path: &Path) -> String {
     if path.starts_with(goofi_supervisor::layout::bundles()) {
         return format!("shipped/{}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
     }
-    if let Ok(rest) = path.strip_prefix(goofi_supervisor::layout::home()) {
-        return format!(".goofi/{}", rest.display());
+    let home = goofi_supervisor::layout::home();
+    if let Ok(rest) = path.strip_prefix(&home) {
+        return format!("{}/{}", home.file_name().unwrap_or_default().to_string_lossy(), rest.display());
     }
     match std::env::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
         Some(rest) => format!("~/{}", rest.display()),

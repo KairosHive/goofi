@@ -1,7 +1,7 @@
 # Goofi plugins
 
-A plugin is a trusted local folder in `$GOOFI_HOME/.goofi/plugins/<id>/` (the user's home when
-`GOOFI_HOME` is unset). Restart goofi and reload browser clients after adding or changing a plugin. Startup prepares its
+A plugin is a trusted local folder in `~/.goofi/plugins/<id>/` (`$GOOFI_HOME/plugins/<id>/` when
+that variable names goofi's home). Restart goofi and reload browser clients after adding or changing a plugin. Startup prepares its
 backend environment, then includes its `nodes/` directory in the normal node scan.
 `plugin list` reports preparation and service failures.
 

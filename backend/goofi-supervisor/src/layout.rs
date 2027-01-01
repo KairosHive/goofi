@@ -7,16 +7,16 @@ use std::path::{Component, Path, PathBuf};
 /// The goofi version a runtime tree is bound to.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Env var naming the directory the `.goofi` home sits in; unset, it is the user's home.
+/// Env var naming goofi's home; unset, the home is `.goofi` in the user's home.
 pub const HOME_ENV: &str = "GOOFI_HOME";
 
 pub(crate) fn user_home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The `.goofi` folder: what a user edits and keeps — custom nodes, recordings, plugins, config.
+/// goofi's home: what a user edits and keeps — custom nodes, recordings, plugins, config.
 pub fn home() -> PathBuf {
-    env_path(HOME_ENV).unwrap_or_else(user_home).join(".goofi")
+    env_path(HOME_ENV).unwrap_or_else(|| user_home().join(".goofi"))
 }
 
 /// The path an environment variable names. One that is set but empty is unset.
@@ -144,7 +144,8 @@ impl Dist {
         self.root.join("sdk")
     }
 
-    /// The directory of the goofi wheel, which the nodes' environment takes.
+    /// The wheels that an environment takes from the distribution: goofi's, and on Windows
+    /// numpy's, which the release signs.
     pub fn wheels(&self) -> PathBuf {
         self.root.join("wheels")
     }
@@ -185,7 +186,8 @@ pub fn dist() -> Option<Dist> {
 
 /// A program goofi runs. A distribution holds `rustc` and `uv`, and those are never the
 /// machine's; its `uv` fetches the two Pythons. It has no use for a build tool (`cargo`, `npm`),
-/// and it holds no `ffmpeg`: a video recording asks the machine.
+/// and it holds no `ffmpeg`: a video recording asks the machine. `curl` and `tar` are the ones
+/// Windows has in its system directory: they fetch and unpack a Python there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Cargo,
@@ -193,6 +195,8 @@ pub enum Tool {
     Uv,
     Npm,
     Ffmpeg,
+    Curl,
+    Tar,
 }
 
 /// The program to run for `tool`. Windows needs npm's `.cmd` shim by name.
@@ -203,6 +207,8 @@ pub fn tool(tool: Tool) -> PathBuf {
         Tool::Uv => ("uv", std::env::consts::EXE_SUFFIX),
         Tool::Npm => ("npm", if cfg!(windows) { ".cmd" } else { "" }),
         Tool::Ffmpeg => ("ffmpeg", std::env::consts::EXE_SUFFIX),
+        Tool::Curl => ("curl", std::env::consts::EXE_SUFFIX),
+        Tool::Tar => ("tar", std::env::consts::EXE_SUFFIX),
     };
     let file = PathBuf::from(format!("{name}{suffix}"));
     match (dist(), tool) {
@@ -210,6 +216,7 @@ pub fn tool(tool: Tool) -> PathBuf {
         // `CARGO` is what `cargo run` hands a goofi it started: the toolchain's own cargo, which a
         // bare name on PATH may not resolve to.
         (_, Tool::Cargo) => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or(file),
+        (_, Tool::Curl | Tool::Tar) if cfg!(windows) => env_path("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()).join("System32").join(file),
         _ => file,
     }
 }
@@ -300,7 +307,8 @@ impl Runtime {
         })
     }
 
-    /// The Pythons that uv fetched for the environments, each under uv's name for it. Every
+    /// The Pythons that goofi fetched for the environments: uv's under uv's name for each, the
+    /// Python Software Foundation's under its version. Every
     /// version shares them: an environment at a place its variable names outlives a version.
     /// An environment stands on one, so this is no cache; the Python of an old pin stays.
     pub fn python_installs(&self) -> PathBuf {

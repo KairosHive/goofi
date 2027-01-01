@@ -76,14 +76,17 @@ curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.
 ```
 
 A release exists from the first version tag on; before that, make the release files from a
-checkout, as below. The installer shows its plan and asks before it changes anything: proceed,
-choose other directories, or cancel. Run it again to update. It puts the program in
-`~/.local/share/goofi` and one command, `goofi`, in `~/.local/bin` (in `~/bin` where only that
-is on PATH), and it changes nothing else: to remove goofi, delete those two. The command is a
-shell script: on Windows, Git Bash starts it, and cmd or PowerShell start `goofi.exe` in the
-program directory. That directory holds goofi, the node bundles with their Rust nodes built,
+checkout, as below. The installer shows its plan and asks before it changes anything. With no
+goofi installed it installs one: proceed, choose another directory, or cancel. Run it again to
+update goofi or to remove it. It puts the program in `~/.local/share/goofi` and that directory
+on the PATH of new terminals, so `goofi` starts it: one line in the files your shell reads at
+its start, and on Windows the PATH of your user. To remove goofi it takes away the program,
+that line, and what goofi made in its home; your nodes, recordings and settings stay unless you
+say otherwise. `GOOFI_INSTALL` names another directory for the program, and `GOOFI_HOME`
+another home than `~/.goofi`, for the installer and for goofi itself. The program directory
+holds goofi, the node bundles with their Rust nodes built,
 the Rust compiler for your nodes and uv, and goofi never writes into it. A start makes what
-it needs in your `~/.goofi`, and makes it again if you delete it. The first start fetches the
+it needs in its home, and makes it again if you delete it. The first start fetches the
 two Python interpreters and numpy for that, so it needs the network; a start after it needs
 none. Python packages of the node bundles come from the network too, after you approve in the
 terminal; without them goofi starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
@@ -93,7 +96,7 @@ every Python node runs in a process of its own. `goofi env list` shows where the
 work with no goofi running too, and `goofi env wipe` only then. `GOOFI_ENV_EXPRESSIONS` or
 `GOOFI_ENV_NODES` moves one: goofi makes it at the path you name, and removes there by itself
 only an environment that it made.
-goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
+goofi keeps files in two places, the program directory and its home, and the open patch
 in the temporary directory.
 
 A checkout makes the same release files, and the installer takes them from a directory (in

@@ -98,13 +98,13 @@ export default async function spawnFleet(config: FullConfig): Promise<() => Prom
 	return reap;
 }
 
-/** One slot's home: its own `.goofi`, and the `_sh` agent entry the specs drive. */
+/** One slot's home, and the `_sh` agent entry the specs drive. */
 function makeHome(slot: number): void {
 	const home = homeOf(slot);
-	fs.mkdirSync(path.join(home, '.goofi'), { recursive: true });
+	fs.mkdirSync(home, { recursive: true });
 	// `_sh` is a CONFIG entry a test writes, exactly as a user's own entry would be; the servers'
 	// own seeding is absent-only, so this file stands.
-	fs.writeFileSync(path.join(home, '.goofi', 'config.toml'), '[[agents]]\nname = "_sh"\ncommand = "sh"\n');
+	fs.writeFileSync(path.join(home, 'config.toml'), '[[agents]]\nname = "_sh"\ncommand = "sh"\n');
 }
 
 /**

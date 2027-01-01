@@ -82,11 +82,18 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   every cache) is in the home's runtime, made at a start and never at an install, and made again
   when it is gone. Its `uv` fetches the two Pythons at the first start in a home and numpy at the
   first start of a version: that start needs the network, and a start after it needs none.
-  It is a build target, not a command: `goofi-dist <dir>`, a second program of the same cargo
-  build, writes the release files, which are the distribution as one archive and `version`.
-  `install.sh` is the one installer and updater, the same on the three systems: it shows a plan,
-  asks, unpacks the archive and writes one command that starts it. It starts nothing of goofi.
-  The release workflow publishes those files for a tag.
+  Windows runs under Smart App Control only code with a signature that it trusts. So there the
+  Pythons are the Python Software Foundation's own builds (`goofi_build::python::foundation`),
+  numpy is a wheel of the distribution, and the release signs every file of the distribution
+  that Windows loads.
+  It is a build target, not a command: `goofi-dist <dir> [<sign>...]`, a second program of the
+  same cargo build, writes the release files, which are the distribution as one archive and
+  `version`, and signs the code in it with the command `<sign>`.
+  `install.sh` installs, updates and removes, the same on the three systems: it shows a plan,
+  asks, unpacks the archive and puts its directory on the PATH of new terminals. It starts
+  nothing of goofi. The release workflow publishes those files for a tag on main. Its gates are
+  `tests/dist.sh` and, on Windows, `tests/sac.ps1`: goofi under an enforced policy of Smart App
+  Control.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -146,9 +153,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   memory. `AUDIO` is the audio engine's alone.
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
-- `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
+- `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, or the directory
+  that `GOOFI_HOME` names; what the user keeps),
   the runtime (what goofi makes at a start: one version's Python environments, bytecode and
-  build caches, and for every version what `uv` fetched, the Pythons and a cache of packages;
+  build caches, and for every version the Pythons it fetched and uv's cache of packages;
   `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
   for a checkout), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
@@ -161,7 +169,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   committed `.cargo/pyo3.cfg`, so no step comes before `cargo run`. A start of the program is the one sweep (`session::sweep_runtime`), before
   it reads a cache: every cache of the runtime is `<kind>/<entry>` and its reader dates the entry
   it reads. A distribution keeps what its last run used and no more; a checkout keeps a cache
-  entry, cargo's artifacts and the test scratch for thirty days. What `uv` fetched is not swept.
+  entry, cargo's artifacts and the test scratch for thirty days. The Pythons and uv's cache are not swept.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
   aliveness answer. Children, long-lived threads, scratch paths and devices are minted through
   `goofi_supervisor::{child, worker, scope}`, and listed by `session status`. A child's output
