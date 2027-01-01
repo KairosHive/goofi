@@ -17,9 +17,9 @@ pub struct Loaded {
 impl Loaded {
     /// # Safety
     /// `image` was built with [`goofi_sdk::audio::entries!`] against the runtime library this
-    /// process runs: the loader matched its build tag.
+    /// process runs: its library names the build tag of that one.
     pub unsafe fn open(image: &goofi_build::Opened) -> Result<Loaded, String> {
-        Ok(Loaded { vtable: image.vtable::<VTable>("goofi_audio_node")? })
+        Ok(Loaded { vtable: image.vtable::<VTable>(c"goofi_audio_node")? })
     }
 
     pub fn instantiate(&self) -> Box<dyn AudioNode> {

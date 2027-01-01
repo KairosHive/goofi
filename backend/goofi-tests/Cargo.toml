@@ -21,7 +21,7 @@ goofi-window = { path = "../goofi-window" }
 goofi-transport = { path = "../goofi-transport" }
 goofi-agent = { path = "../goofi-agent" }
 goofi-runtime = { path = "../goofi-runtime" }
-# The node pipeline the node situation reads: the objects and their image.
+# The node pipeline the node situation reads: a build and the node it opens.
 goofi-build = { path = "../goofi-build" }
 serde_json = "1"
 base64 = "0.22"

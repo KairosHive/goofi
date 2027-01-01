@@ -1,5 +1,5 @@
 //! What the audio engine registers from a node file: a Rust node built against
-//! `goofi_sdk::audio`, its objects linked against the runtime library of the process. A `.vst3` bundle in a folder is `vst3`'s.
+//! `goofi_sdk::audio`. A `.vst3` bundle in a folder is `vst3`'s.
 
 use std::path::Path;
 use std::sync::Arc;

@@ -3,7 +3,7 @@ name = "goofi-rt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "goofi's runtime library: std, the SDK and the crates a node may use, as one Rust dylib that node objects link against in memory."
+description = "goofi's runtime library: std, the SDK and the crates a node may use, as one Rust dylib that every native node links against."
 
 [lib]
 name = "goofi_rt"

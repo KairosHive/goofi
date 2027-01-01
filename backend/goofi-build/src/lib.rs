@@ -1,18 +1,18 @@
 //! The one pipeline from a node file to what goofi runs. An `.rs` file: one `rustc --emit=obj`
-//! call against the SDK, which the runtime library holds, makes the node's objects; the loader
-//! links them in memory against that library. No linker runs and no library of a node is made.
+//! call against the SDK, which the runtime library holds, makes the node's objects, and the
+//! toolchain's own linker makes one library of them against that library ([`link`]).
 //! The composition root's build script runs it over the shipped folders, and a scan over a root.
 //!
 //! The runtime library (`goofi-rt`: std, the SDK and the crates a node may use, as one Rust
 //! `dylib`) is built once by cargo from the checkout, into one version's build directory. Its
 //! build gives the rlibs a node compiles against and the build tag that a node's wrapper names,
-//! so the loader refuses an object of another build by name. A distribution carries both.
+//! so a node of another build is refused by name. A distribution carries both.
 //!
 //! The Python side of a build is here too: the two environments ([`python`]) and what a
 //! checkout's cargo build makes of them ([`provision`]), before an interpreter exists.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, CStr, OsString};
+use std::ffi::{c_char, CStr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -22,7 +22,7 @@ use goofi_supervisor::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-mod objload;
+mod link;
 pub mod provision;
 pub mod python;
 
@@ -87,7 +87,7 @@ pub fn use_runtime(tag: &str) {
 }
 
 /// What one source builds to, keyed by everything that decides it: the goofi version, the
-/// runtime build the objects are for (its tag covers the SDK sources), the engine, the crates
+/// runtime build the node is for (its tag covers the SDK sources), the engine, the crates
 /// the SDK lets a node name, and the file's own bytes.
 fn cache_key(sdk: &Sdk, tag: &str, source: &[u8]) -> String {
     let glue = sdk.glue();
@@ -113,19 +113,19 @@ fn stem_of(source: &Path) -> &str {
 }
 
 /// The build directory of this runtime: where a build places the runtime library (`rt/<tag>`)
-/// and the objects of a node (`out/<key>`).
+/// and the library of a node (`out/<key>`).
 fn base() -> PathBuf {
     layout::runtime().build()
 }
 
-/// The build directory that holds the runtime library and the objects of the shipped nodes: the
+/// The build directory that holds the runtime library and the shipped nodes: the
 /// distribution's own, else [`base`], where the build of goofi made them.
 fn shipped() -> PathBuf {
     layout::dist().map_or_else(base, |dist| dist.build())
 }
 
-/// The key of `source` and the directory of its objects, `out/<key>/<stem>`: where goofi ships
-/// them, else under [`base`], where a build places them.
+/// The key of `source` and the directory of its library, `out/<key>/<stem>`: where goofi ships
+/// it, else under [`base`], where a build places it.
 fn locate(sdk: &Sdk, tag: &str, source: &Path) -> Result<(String, PathBuf), String> {
     let bytes = std::fs::read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let key = cache_key(sdk, tag, &bytes);
@@ -139,23 +139,23 @@ fn used(path: &Path) {
     path.parent().map(session::used);
 }
 
-/// The objects for `source` if they are there, else why the last build of these bytes failed.
+/// The build of `source` if it is there, else why the last build of these bytes failed.
 /// Never runs a compiler: this is the half a scan may take under the graph lock.
 pub fn built(sdk: &Sdk, source: &Path) -> Result<PathBuf, String> {
     let Some(tag) = TAG.get() else {
         return Err("not built yet — refresh the library".into());
     };
-    let (key, objects) = locate(sdk, tag, source)?;
-    if objects.is_dir() {
-        used(&objects);
-        return Ok(objects);
+    let (key, build) = locate(sdk, tag, source)?;
+    if build.is_dir() {
+        used(&build);
+        return Ok(build);
     }
     let failed = FAILED.lock();
     Err(failed.get(&key).cloned().unwrap_or_else(|| "not built yet — refresh the library".into()))
 }
 
-/// The objects for `source`, built if they are not there — every failure is retried, and what
-/// it said is kept for `built`.
+/// The build of `source`, made if it is not there — every failure is retried, and what it said
+/// is kept for `built`.
 pub fn ensure(sdk: &Sdk, source: &Path) -> Result<PathBuf, String> {
     // A runtime that cannot be built is this node's failure too, under the key of the runtime
     // this process runs.
@@ -164,12 +164,12 @@ pub fn ensure(sdk: &Sdk, source: &Path) -> Result<PathBuf, String> {
             FAILED.lock().insert(key, why.clone());
         }
     })?;
-    let (key, objects) = locate(sdk, &runtime.tag, source)?;
-    if objects.is_dir() {
-        used(&objects);
-        return Ok(objects);
+    let (key, build) = locate(sdk, &runtime.tag, source)?;
+    if build.is_dir() {
+        used(&build);
+        return Ok(build);
     }
-    let result = compile(sdk, &runtime, source, &key, &objects);
+    let result = compile(sdk, &runtime, source, &key, &build);
     if let Err(why) = &result {
         FAILED.lock().insert(key, why.clone());
     }
@@ -246,12 +246,20 @@ fn shipped_runtime(dist: &layout::Dist) -> Result<Built, String> {
 }
 
 /// The compiler cargo and every node compile use: the one the layout's `rustc` names as its
-/// own, so a toolchain manager's shim resolves once and both use the same program.
-fn rustc() -> Option<PathBuf> {
-    let out = layout::command(Tool::Rustc).args(["--print", "sysroot"]).output().ok().filter(|o| o.status.success())?;
-    let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let rustc = sysroot.join("bin").join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
-    rustc.is_file().then_some(rustc)
+/// own, so a toolchain manager's shim resolves once and both use the same program. With it, the
+/// directory of its libraries for this system.
+fn toolchain() -> Result<(PathBuf, PathBuf), String> {
+    let out = layout::command(Tool::Rustc).args(["--print", "sysroot", "--print", "target-libdir"]).output().ok().filter(|o| o.status.success()).ok_or(NO_RUSTC)?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let (sysroot, libs) = said.trim().split_once('\n').ok_or(NO_RUSTC)?;
+    let rustc = Path::new(sysroot.trim()).join("bin").join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+    rustc.is_file().then(|| (rustc, PathBuf::from(libs.trim()))).ok_or(NO_RUSTC.to_string())
+}
+
+/// Run one step of a node's build: what it said when it failed.
+fn run(name: &str, cmd: &mut Command) -> Result<(), String> {
+    let output = goofi_supervisor::child::output(name, cmd, NODE_WAIT).map_err(|e| format!("could not run {name}: {e}"))?;
+    output.status.success().then_some(()).ok_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
 /// PATH's cargo, when it answers.
@@ -261,18 +269,8 @@ fn cargo() -> Option<Command> {
 }
 
 /// The code generation flags of the runtime library and of every node, for this system: the
-/// static C runtime on Windows (the runtime library is one DLL with no C runtime DLL beside it),
-/// and on macOS a frame entry for every function, which the loader registers (compact unwind
-/// alone cannot be).
-fn system_flags() -> &'static [&'static str] {
-    if cfg!(all(windows, target_env = "msvc")) {
-        &["-C", "target-feature=+crt-static"]
-    } else if cfg!(target_os = "macos") {
-        &["-C", "llvm-args=--emit-dwarf-unwind=always"]
-    } else {
-        &[]
-    }
-}
+/// static C runtime on Windows (the runtime library is one DLL with no C runtime DLL beside it).
+const SYSTEM_FLAGS: &[&str] = if cfg!(windows) { &["-C", "target-feature=+crt-static"] } else { &[] };
 
 /// A child's environment without the knobs of an outer build: a cargo or rustc inside a build
 /// script must not inherit `OUT_DIR`, encoded rustflags, a target triple or the build's pyo3
@@ -296,12 +294,12 @@ fn clean(cmd: &mut Command) {
 fn build_runtime() -> Result<Built, String> {
     let (base, root) = (base(), layout::checkout());
     let mut cmd = cargo().ok_or("the runtime library needs `cargo` to build")?;
-    let rustc = rustc().ok_or(NO_RUSTC)?;
+    let (rustc, _) = toolchain()?;
     goofi_supervisor::progress::report("Building goofi's runtime library for native nodes");
     cmd.args(["build", "--profile", "rt", "-p", "goofi-rt", "--message-format", "json-render-diagnostics", "--color", "never"]).current_dir(&root);
     clean(&mut cmd);
     // RUSTFLAGS, set, stands in for the flags of the checkout's cargo configuration.
-    cmd.env("CARGO_TARGET_DIR", base.join("target")).env("RUSTC", &rustc).env("RUSTFLAGS", system_flags().join(" "));
+    cmd.env("CARGO_TARGET_DIR", base.join("target")).env("RUSTC", &rustc).env("RUSTFLAGS", SYSTEM_FLAGS.join(" "));
     let output = goofi_supervisor::child::output("cargo build goofi-rt", &mut cmd, RUNTIME_WAIT).map_err(|e| format!("could not run cargo: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -347,8 +345,8 @@ fn build_runtime() -> Result<Built, String> {
 }
 
 /// The wrapper goofi writes around a node file: the node as a module that may not use `unsafe`,
-/// the entries of its engine, and the runtime build the objects are for, named so the loader
-/// refuses them against another build.
+/// the entries of its engine, and the runtime build the node is for, named so the system opens it
+/// against no other build.
 fn wrapper(sdk: &Sdk, source: &Path, tag: &str) -> Result<String, String> {
     let slash = |p: &Path| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
     Ok(format!(
@@ -363,67 +361,63 @@ fn wrapper(sdk: &Sdk, source: &Path, tag: &str) -> Result<String, String> {
 }
 
 /// One node compile: ONE rustc call that writes the objects (one for each codegen unit), and the
-/// objects placed whole under `objects`.
+/// library linked from them, placed whole under `build` with the build tag.
 /// The profile is today's node profile: opt-level 3, 16 codegen units, unwinding panics, and an
 /// incremental directory (rustc partitions code differently without one, and slower). The
-/// wrapper and that directory are the compile's alone: no later one reads them, so they go.
-fn compile(sdk: &Sdk, runtime: &Built, source: &Path, key: &str, objects: &Path) -> Result<PathBuf, String> {
-    let rustc = rustc().ok_or(NO_RUSTC)?;
+/// wrapper, that directory and the objects are the compile's alone: no later one reads them.
+fn compile(sdk: &Sdk, runtime: &Built, source: &Path, key: &str, build: &Path) -> Result<PathBuf, String> {
+    let (rustc, libs) = toolchain()?;
     static BUILDING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = BUILDING.lock();
-    if objects.is_dir() {
-        return Ok(objects.to_path_buf());
+    if build.is_dir() {
+        return Ok(build.to_path_buf());
     }
     goofi_supervisor::progress::report(format!("Building native node {}", source.file_name().unwrap_or_default().to_string_lossy()));
     let crate_name = format!("goofi_node_{}_{}", stem_of(source).to_lowercase(), &key[..12]);
-    let part = objects.with_file_name(format!(".{}.{}", stem_of(source), session::tag()));
+    let part = build.with_file_name(format!(".{}.{}", stem_of(source), session::tag()));
     let (work, wrap) = (part.join("work"), part.join("work").join("lib.rs"));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&work)
         .and_then(|()| std::fs::write(&wrap, wrapper(sdk, source, &runtime.tag).map_err(std::io::Error::other)?))
         .map_err(|e| format!("{}: {e}", work.display()))?;
-    let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", &crate_name, "--crate-type", "cdylib", "--emit=obj"].map(OsString::from).to_vec();
-    args.extend(["-C", "opt-level=3", "-C", "codegen-units=16", "-C", "panic=unwind", "-C", "debuginfo=0"].map(OsString::from));
-    args.extend(system_flags().iter().map(OsString::from));
-    args.push("-C".into());
-    args.push(format!("incremental={}", work.join("incremental").display()).into());
+    let mut cmd = Command::new(&rustc);
+    cmd.args(["--edition", "2021", "--crate-name", &crate_name, "--crate-type", "cdylib", "--emit=obj"]);
+    cmd.args(["-C", "opt-level=3", "-C", "codegen-units=16", "-C", "panic=unwind", "-C", "debuginfo=0"]).args(SYSTEM_FLAGS);
+    cmd.arg("-C").arg(format!("incremental={}", work.join("incremental").display()));
     for (name, rlib) in runtime.externs.iter().filter(|(name, _)| SDK_CRATES.contains(&&**name) || sdk.allow.contains(&&**name)) {
-        args.push("--extern".into());
-        args.push(format!("{name}={}", rlib.display()).into());
+        cmd.arg("--extern").arg(format!("{name}={}", rlib.display()));
     }
     for dir in &runtime.deps {
-        args.push("-L".into());
-        args.push(format!("dependency={}", dir.display()).into());
+        cmd.arg("-L").arg(format!("dependency={}", dir.display()));
     }
-    args.push("--out-dir".into());
-    args.push(part.clone().into());
-    args.push(wrap.clone().into());
-    let mut cmd = Command::new(&rustc);
-    cmd.args(&args);
+    cmd.arg("--out-dir").arg(&work).arg(&wrap);
     clean(&mut cmd);
-    let output = goofi_supervisor::child::output(format!("rustc {crate_name}"), &mut cmd, NODE_WAIT).map_err(|e| format!("could not run rustc: {e}"))?;
-    let made = || -> Result<(), String> {
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-        }
-        if !std::fs::read_dir(&part).map_err(|e| e.to_string())?.flatten().any(|e| e.path().extension().is_some_and(|x| x == "o")) {
-            return Err("rustc wrote no object file".into());
-        }
+    let mut made = || -> Result<(), String> {
+        run(&format!("rustc {crate_name}"), &mut cmd)?;
+        let objects: Vec<PathBuf> = std::fs::read_dir(&work).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
+        let linked = work.join("linked");
+        link::link(&objects, &runtime.library, &libs, &linked)?;
+        std::fs::rename(linked, library_in(&part, source)).and_then(|()| std::fs::write(part.join("tag"), &runtime.tag)).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_dir_all(&work);
-        std::fs::write(part.join("tag"), &runtime.tag).map_err(|e| e.to_string())
+        Ok(())
     };
     if let Err(why) = made() {
         let _ = std::fs::remove_dir_all(&part);
         return Err(why);
     }
-    // A lost race is not a failure: another builder placed the same objects.
-    if let Err(e) = std::fs::rename(&part, objects) {
+    // A lost race is not a failure: another builder placed the same library.
+    if let Err(e) = std::fs::rename(&part, build) {
         let _ = std::fs::remove_dir_all(&part);
-        if !objects.is_dir() {
-            return Err(format!("built, but could not place {}: {e}", objects.display()));
+        if !build.is_dir() {
+            return Err(format!("built, but could not place {}: {e}", build.display()));
         }
     }
-    Ok(objects.to_path_buf())
+    Ok(build.to_path_buf())
+}
+
+/// The node's library in its build directory, by the name of the node (a file or that directory).
+fn library_in(build: &Path, node: &Path) -> PathBuf {
+    build.join(format!("{}{}", stem_of(node), std::env::consts::DLL_SUFFIX))
 }
 
 /// Put `bytes` at `path` unless something is already there. A file under its key is whole or
@@ -445,98 +439,81 @@ pub fn place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// A node's image, linked in memory, and what it says it is. One image for each build in the
-/// process, shared by every instance of the node.
+/// What opens a node's library, and what that gives: Windows puts it in memory itself ([`link`]).
+#[cfg(windows)]
+use link::mapped::{open as open_node, symbol as node_symbol, Image};
+#[cfg(unix)]
+use {library as open_node, symbol as node_symbol};
+#[cfg(unix)]
+type Image = &'static libloading::Library;
+
+/// A node's library in this process, and what it says it is: one for each build, shared by every
+/// instance of the node.
 pub struct Opened {
-    image: objload::Image,
+    image: Image,
     pub describe: String,
 }
 
 impl Opened {
-    /// The table a `fn() -> *const T` entry of the image hands out; null is a refusal.
+    /// The table a `fn() -> *const T` entry of the node hands out; null is a refusal.
     /// # Safety
     /// The entry `name` returns a `T` laid out as this process expects.
-    pub unsafe fn vtable<T>(&self, name: &str) -> Result<&'static T, String> {
-        let entry: unsafe extern "C" fn() -> *const T = self.entry(name)?;
-        let table = entry();
-        if table.is_null() {
-            return Err(format!("`{name}` answered null"));
-        }
-        // The image is never unmapped (see [`load`]).
-        Ok(&*table)
-    }
-
-    /// # Safety
-    /// `F` is the entry's real signature and calling convention.
-    unsafe fn entry<F: Copy>(&self, name: &str) -> Result<F, String> {
-        let address = self.image.symbol(name).ok_or_else(|| format!("the node's objects define no `{name}`"))?;
-        Ok(std::mem::transmute_copy::<*const u8, F>(&address))
+    pub unsafe fn vtable<T>(&self, name: &CStr) -> Result<&'static T, String> {
+        let table = node_symbol::<unsafe extern "C" fn() -> *const T>(self.image, name)?();
+        // The library is never closed (see [`load`]).
+        table.as_ref().ok_or_else(|| format!("`{}` answered null", name.to_string_lossy()))
     }
 }
 
-/// The runtime library of this process, opened once from where goofi ships it, under the tag
-/// that the first node loaded names.
-fn opened_runtime(tag: &str) -> Result<&'static objload::Runtime, String> {
-    static RUNTIME: OnceLock<objload::Runtime> = OnceLock::new();
-    if let Some(rt) = RUNTIME.get() {
-        return Ok(rt);
+/// Open the runtime library that the node `build` is for: once in the process, before a node, so
+/// that the node's library finds it there.
+fn open_runtime(build: &Path) -> Result<(), String> {
+    static OPEN: Mutex<bool> = Mutex::new(false);
+    let mut open = OPEN.lock();
+    if *open {
+        return Ok(());
     }
-    static OPENING: Mutex<()> = Mutex::new(());
-    let _one = OPENING.lock();
-    if let Some(rt) = RUNTIME.get() {
-        return Ok(rt);
-    }
-    let library = library_path(&shipped(), tag);
-    used(&library);
-    let rt = objload::Runtime::open(&[library]).map_err(|e| format!("the runtime library: {e}"))?;
+    let tag = std::fs::read_to_string(build.join("tag")).map_err(|e| format!("no build tag beside the library: {e}"))?;
+    let path = library_path(&shipped(), &tag);
+    used(&path);
     // A frame crosses to a node as a Rust value, so the library must lay it out as this program does.
     // SAFETY: `goofi_rt_layout` is `extern "C" fn() -> u64`.
-    let (ours, theirs) = (goofi_core::LAYOUT, rt.symbol("goofi_rt_layout").map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> u64>(f)() }));
-    if theirs != Some(ours) {
-        let theirs = theirs.map_or("none".to_string(), |number| format!("{number:x}"));
-        return Err(format!("the runtime library lays a frame out in another way than this goofi (its number is {theirs}, and {ours:x} here): the two builds differ in a flag or a feature of a crate that a frame is made of"));
+    let theirs = unsafe { symbol::<extern "C" fn() -> u64>(library(&path)?, c"goofi_rt_layout") }?();
+    if theirs != goofi_core::LAYOUT {
+        return Err(format!("the runtime library lays a frame out in another way than this goofi (its number is {theirs:x}, and {:x} here): the two builds differ in a flag or a feature of a crate that a frame is made of", goofi_core::LAYOUT));
     }
-    Ok(RUNTIME.get_or_init(|| rt))
+    *open = true;
+    Ok(())
 }
 
-/// The node's image for the objects at `objects`: linked once in the process and kept for its
-/// life, as a library goofi opened was before. A refusal names why.
-pub fn load(objects: &Path) -> Result<Arc<Opened>, String> {
-    let name = objects.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some(known) = LOADED.lock().get(objects) {
+/// The node of `build`: opened once in the process and kept for its life. A refusal names why.
+pub fn load(build: &Path) -> Result<Arc<Opened>, String> {
+    if let Some(known) = LOADED.lock().get(build) {
         return Ok(known.clone());
     }
-    let tag = std::fs::read_to_string(objects.join("tag")).map_err(|e| format!("{name}: no build tag beside the objects: {e}"))?;
-    let rt = opened_runtime(&tag)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(objects).map_err(|e| format!("{name}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
-    files.sort();
-    let bytes = files.iter().map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))).collect::<Result<Vec<_>, _>>()?;
-    let slices: Vec<&[u8]> = bytes.iter().map(|b| &**b).collect();
-    let image = objload::load(&slices, rt).map_err(|e| format!("{name}: could not load: {e}"))?;
-    let mut opened = Opened { image, describe: String::new() };
+    open_runtime(build)?;
+    let image = open_node(&library_in(build, build))?;
     // SAFETY: `goofi_describe` is the entry the SDK's `entries!` gives, with this signature.
-    let describe = unsafe { opened.entry::<unsafe extern "C" fn() -> *const c_char>("goofi_describe") }?;
+    let describe = unsafe { node_symbol::<unsafe extern "C" fn() -> *const c_char>(image, c"goofi_describe") }?;
     let text = unsafe { describe() };
     if text.is_null() {
-        return Err(format!("{name}: `goofi_describe` answered null"));
+        return Err(format!("{}: `goofi_describe` answered null", stem_of(build)));
     }
-    opened.describe = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
-    let opened = Arc::new(opened);
-    Ok(LOADED.lock().entry(objects.to_path_buf()).or_insert(opened).clone())
+    let describe = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+    Ok(LOADED.lock().entry(build.to_path_buf()).or_insert(Arc::new(Opened { image, describe })).clone())
 }
 
-/// Whether [`load`] has linked `objects` in this process — an image that is, is current for its
-/// bytes, since the objects' path is a key over them.
-pub fn is_loaded(objects: &Path) -> bool {
-    LOADED.lock().contains_key(objects)
+/// Whether [`load`] has opened `build` in this process — one that is, is current for its bytes,
+/// since the path is a key over them.
+pub fn is_loaded(build: &Path) -> bool {
+    LOADED.lock().contains_key(build)
 }
 
-/// Every image [`load`] linked, by the path of its objects: kept for the life of the process.
+/// Every node [`load`] opened, by the path of its build: kept for the life of the process.
 static LOADED: LazyLock<Mutex<HashMap<PathBuf, Arc<Opened>>>> = LazyLock::new(Default::default);
 
 /// The library at `path`, opened once per process and never unloaded: its symbols resolved NOW,
-/// kept private, and its own folder searched first. A plug-in of another vendor (VST3) loads
-/// through here; a node never does.
+/// kept private, and its own folder searched first.
 pub fn library(path: &Path) -> Result<&'static libloading::Library, String> {
     let mut opened = opened();
     if let Some(entry) = opened.get(path) {

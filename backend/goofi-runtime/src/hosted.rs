@@ -13,7 +13,7 @@ use crate::loaded::{in_slots, Call, CodecNode};
 use goofi_supervisor::child::Child;
 use goofi_transport::{Exchange, Hub, Served};
 
-/// The factory of a native host type and its tier: a node whose objects this process linked runs
+/// The factory of a native host type and its tier: a node whose library this process opened runs
 /// in it, and one built after boot runs in a child of `host`, so a re-authored node's newest
 /// build runs.
 pub fn factory(
@@ -120,14 +120,14 @@ fn end((mut child, mut exchange): (Child, Exchange), now: f64) {
     let _ = child.wait_within(STOP_TIMEOUT);
 }
 
-/// The child side, `goofi host …`: `describe <objects>` prints what the node says it is;
-/// `serve <objects> <type>` answers the parent's requests until the parent is gone. The type
+/// The child side, `goofi host …`: `describe <build>` prints what the node says it is;
+/// `serve <build> <type>` answers the parent's requests until the parent is gone. The type
 /// only names the process: a user, and a test, find a node's child by it.
 pub fn host_main(args: &[String]) -> i32 {
     let ran = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["describe", artifact] => goofi_build::load(Path::new(artifact)).map(|opened| println!("{}", opened.describe)),
         ["serve", artifact, _type] => serve(Path::new(artifact)),
-        _ => Err("usage: goofi host describe <objects> | serve <objects> <type>".into()),
+        _ => Err("usage: goofi host describe <build> | serve <build> <type>".into()),
     };
     match ran {
         Ok(()) => 0,
@@ -139,9 +139,9 @@ pub fn host_main(args: &[String]) -> i32 {
 }
 
 fn serve(artifact: &Path) -> Result<(), String> {
-    // FIRST, before the objects load, so a child orphaned during a slow load still stops.
+    // FIRST, before the node loads, so a child orphaned during a slow load still stops.
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
-    // SAFETY: `load` matched the objects' build tag against the runtime library before handing it out.
+    // SAFETY: the node's library names the build tag of the runtime library, so `load` opens no other.
     let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?.as_ref()) }?;
     let mut served = Served::open_from_env()?;
     let mut raw = loaded.raw(served.pool().clone());

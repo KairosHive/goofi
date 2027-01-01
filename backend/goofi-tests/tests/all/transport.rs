@@ -156,10 +156,10 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
 fn shipped(name: &'static str) -> Box<dyn goofi_sdk::node::Node> {
     let path = goofi_supervisor::layout::bundles().join(format!("signal/{name}.rs"));
     let sdk = goofi_build::sdk_of(&std::fs::read_to_string(&path).unwrap()).expect("an SDK");
-    let objects = goofi_build::built(sdk, &path).expect("the boot built it");
-    let intro = goofi_core::node::parse_introspection(&goofi_build::load(&objects).expect("it loads").describe).unwrap();
+    let build = goofi_build::built(sdk, &path).expect("the boot built it");
+    let intro = goofi_core::node::parse_introspection(&goofi_build::load(&build).expect("it loads").describe).unwrap();
     let manifest = goofi_core::node::manifest_of(name, &intro).unwrap();
-    let (factory, tier) = goofi_runtime::hosted::factory(goofi_tests::hub(), objects, None, manifest).unwrap();
+    let (factory, tier) = goofi_runtime::hosted::factory(goofi_tests::hub(), build, None, manifest).unwrap();
     assert_eq!(tier, goofi_core::node::Isolation::Native);
     factory(&goofi_core::node::ParamGroups::new())
 }

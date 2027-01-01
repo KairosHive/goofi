@@ -199,7 +199,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     assert!(names(&diff["added"], &["audio:Level", "signal:Twice"]), "each file becomes a type: {diff}");
     let live = g.add("Twice");
     emits(&g, live, 2.0);
-    // Authored after boot, so it runs HOSTED: its objects linked in a child of goofi's own
+    // Authored after boot, so it runs HOSTED: its library open in a child of goofi's own
     // binary, and never in this process, which keeps every image it links.
     let r = g.call("library get", j!({ "type": "Twice" }));
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
@@ -257,27 +257,19 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     emits(&g, live, 3.0);
 }
 
-/// A node that declares a thread-local of its own is refused before its code runs, with the
-/// reason on its palette row: the loader gives an image no thread-local block.
+/// A node may keep a thread-local of its own, as any Rust library may. Windows alone refuses one:
+/// it gives a library that goofi put in memory no thread-local block.
+#[cfg(unix)]
 #[test]
-fn a_rust_node_with_a_thread_local_of_its_own_is_refused_with_the_reason() {
+fn a_rust_node_keeps_a_thread_local_of_its_own() {
     let g = Goofi::new();
-    let dir = g.state.mount().join("nodes_audio");
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = "use goofi_sdk::audio::{AudioNode, Block, Manifest};\n\n\
-        thread_local!(static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });\n\n\
-        #[derive(Default)]\nstruct Local;\n\n\
-        impl AudioNode for Local {\n    \
-        fn prepare(&mut self, _rate: f64) {}\n    \
-        fn process(&mut self, _b: &mut Block<'_>) { COUNT.set(COUNT.get() + 1) }\n}\n\n\
-        static MANIFEST: Manifest = Manifest { tags: &[], doc: \"counts\", inputs: &[], outputs: &[], params: &[] };\n\n\
-        goofi_sdk::audio::export!(Local, MANIFEST);\n";
-    std::fs::write(dir.join("Local.rs"), source).unwrap();
+    let file = g.state.mount().join("nodes_audio/Local.rs");
+    write_audio_node(file.parent().unwrap(), "Local.rs", "0.25");
+    let source = std::fs::read_to_string(&file).unwrap().replace("0.25f32", "HELD.replace(0.5)");
+    std::fs::write(&file, format!("{source}\nthread_local!(static HELD: std::cell::Cell<f32> = const {{ std::cell::Cell::new(0.25) }});\n")).unwrap();
     rescan(&g);
-    let row = g.row("audio:Local");
-    assert_eq!(row["available"], false, "{row}");
-    assert!(row["doc"].as_str().is_some_and(|d| d.contains("thread-local data of its own")), "{row}");
-    assert!(g.refuse("node add", j!({ "type": "audio:Local" })).contains("unavailable"));
+    let local = g.add("audio:Local");
+    holds(&g, local, 0.5);
 }
 
 /// The private library: `$GOOFI_HOME/.goofi/custom/`, the one root goofi writes into. A node
@@ -344,7 +336,7 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 }
 
 /// The sweep removes the cache entries that nothing used for the checkout's time. A scan dates
-/// what it finds, so the objects of a node that is still there stay, however old their build is.
+/// what it finds, so the build of a node that is still there stays, however old it is.
 /// The sweep of a start beside another session takes nothing: a build there can be that session's.
 #[cfg(unix)] // a folder's time is set through an open of the folder
 #[test]
@@ -359,8 +351,8 @@ fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
     let shipped = std::fs::read_to_string(goofi_supervisor::layout::bundles().join("signal/NullArray.rs")).unwrap();
     std::fs::write(&source, format!("{shipped}// {}\n", std::process::id())).unwrap();
     let sdk = goofi_build::sdk_of(&shipped).expect("an SDK");
-    let objects = goofi_build::ensure(sdk, &source).expect("the node builds");
-    let build = objects.parent().expect("the build's folder");
+    let built = goofi_build::ensure(sdk, &source).expect("the node builds");
+    let build = built.parent().expect("the build's folder");
     let stale = || std::time::SystemTime::now() - goofi_supervisor::session::STALE_AFTER;
     let age = || {
         let old = stale() - std::time::Duration::from_secs(3600);
@@ -368,40 +360,36 @@ fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
     };
     age();
     goofi_supervisor::session::sweep_runtime();
-    assert!(objects.is_dir(), "the sweep of a start beside another session takes nothing");
+    assert!(built.is_dir(), "the sweep of a start beside another session takes nothing");
     // Its scan dates the shipped builds, which the sweeps below then keep.
     let _started = Goofi::new();
-    goofi_build::built(sdk, &source).expect("the scan finds the objects");
+    goofi_build::built(sdk, &source).expect("the scan finds the build");
     let sweep = || goofi_supervisor::session::sweep_caches(stale());
     sweep();
-    assert!(objects.is_dir(), "a build that a scan found stays");
+    assert!(built.is_dir(), "a build that a scan found stays");
     age();
     sweep();
     assert!(!build.exists(), "a build that nothing used goes");
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Every shipped Rust node is objects that one rustc call made, linked in this process by the
-/// loader against the one runtime library: no node is a library the system loads. Each image
-/// answers its OWN declaration, though every node takes the SDK from the one runtime library.
+/// Every shipped Rust node is a library linked against the one runtime library, and answers its OWN
+/// declaration, though every node takes the SDK from there.
 #[test]
-fn every_shipped_rust_node_is_objects_the_loader_links_and_each_describes_itself() {
+fn every_shipped_rust_node_opens_and_describes_itself() {
     let g = Goofi::new();
     let mut described = std::collections::BTreeMap::new();
     for (path, type_name, _) in g.state.roots.iter().flat_map(|root| goofi_core::node::node_files(root)).filter(|(p, ..)| p.extension().is_some_and(|e| e == "rs")) {
         let source = std::fs::read_to_string(&path).unwrap();
         let sdk = goofi_build::sdk_of(&source).unwrap_or_else(|| panic!("{} names an SDK", path.display()));
-        let objects = goofi_build::built(sdk, &path).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
-        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&objects).unwrap().flatten().map(|e| e.path()).collect();
-        let is = |f: &std::path::PathBuf, ext: &str| f.extension().is_some_and(|x| x == ext);
-        assert!(files.iter().any(|f| is(f, "o")) && !files.iter().any(|f| is(f, std::env::consts::DLL_EXTENSION)), "{}: objects and no library: {files:?}", path.display());
-        let image = goofi_build::load(&objects).unwrap_or_else(|why| panic!("{} loads: {why}", path.display()));
-        let intro = goofi_core::node::parse_introspection(&image.describe).unwrap();
+        let build = goofi_build::built(sdk, &path).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
+        let node = goofi_build::load(&build).unwrap_or_else(|why| panic!("{} loads: {why}", path.display()));
+        let intro = goofi_core::node::parse_introspection(&node.describe).unwrap();
         assert_eq!(intro.engine, sdk.engine, "{}", path.display());
         let first = intro.doc.lines().next().unwrap_or_default().to_string();
         assert!(!first.is_empty() && source.contains(first.trim_end_matches('\\')), "{} describes its own manifest, not another node's: {first:?}", path.display());
         let ty = format!("{}:{type_name}", sdk.engine);
-        assert!(described.insert(image.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&image.describe]);
+        assert!(described.insert(node.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&node.describe]);
     }
     assert!(!described.is_empty(), "no shipped Rust node");
 }

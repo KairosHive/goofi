@@ -122,31 +122,32 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
     steps:
       - uses: actions/checkout@v7
-      # Windows only boots, so its build carries no debug info: the PDB is most of an MSVC link.
+      # Windows builds with no debug info: the PDB is most of an MSVC link.
       # Set here and nowhere else: a profile value set in the environment, even to what Cargo.toml
       # says, is a profile of its own to sccache, and every crate misses.
       - if: runner.os == 'Windows'
         run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
-      # Windows only boots: the situations are not yet proven there (roadmap/windows-cleanup.md),
-      # so it builds the binaries alone. Drop both once a watched run passes.
       - id: setup
         uses: ./.github/actions/setup
         with:
-          targets: ${{ matrix.os != 'macos-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe' }}
+          targets: ${{ matrix.os == 'ubuntu-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe' }}
       # The situations a platform can answer differently: processes and PTYs (children, agent),
-      # paths (session), the node loader (nodes), dynamic libraries (plugins),
+      # paths (session), a node's library (nodes), dynamic libraries (plugins),
       # the Python child (python), the exchange (transport) and the audio host (audio). A filter
       # after `--` reaches every test binary of the command, so the one binary's situations and
-      # the binaries of their own run as two commands of one target selection.
+      # the binaries of their own run as two commands of one target selection. Windows runs those
+      # of a node's library alone until the others pass there (roadmap/windows-cleanup.md).
       - name: Situations
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
+        shell: bash
         run: >
           cargo test --workspace --no-fail-fast --test all -- --test-threads=4
-          children:: nodes:: plugins:: python:: session:: transport:: 2>&1 | tee situations.log
+          ${{ runner.os == 'Windows' && 'nodes::' || 'children:: nodes:: plugins:: python:: session:: transport::' }} 2>&1 | tee situations.log
       # After a failure above too: it does not hide what these binaries would say.
       - name: Situations in binaries of their own
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'macOS' }}
-        run: cargo test --workspace --no-fail-fast --test agent --test audio 2>&1 | tee -a situations.log
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Linux' }}
+        shell: bash
+        run: cargo test --workspace --no-fail-fast ${{ runner.os == 'macOS' && '--test agent' || '' }} --test audio 2>&1 | tee -a situations.log
       # The release files of this build, installed by `install.sh` and started where no cargo,
       # rustc, uv, node or npm is found. A program of the build writes them: a cargo command
       # here would be a second target selection.

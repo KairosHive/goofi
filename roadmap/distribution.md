@@ -5,16 +5,16 @@ compiler in the bundle, an update button in the frontend, and full function on a
 with Smart App Control (SAC) on.
 
 Status. Two parts are in goofi (see `AGENTS.md`). The base of the node path: `goofi_build`
-compiles a Rust node to objects with one `rustc` call and links them in memory against one
-runtime library. The distribution: `goofi-dist <dir>` writes the release files, one unsigned
+compiles a Rust node with one `rustc` call and links it with the toolchain's `rust-lld` against
+one runtime library; Windows opens no such library, goofi puts it in memory. The distribution: `goofi-dist <dir>` writes the release files, one unsigned
 archive of a directory that runs with no tool of the machine; `install.sh` installs and
 updates it; `tests/dist.sh` is the gate of both in CI on Linux x64, Windows x64 and macOS on
 Apple silicon; the release workflow publishes the files for a tag. Everything else in this
 file is a decision of the study (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
 long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit
-`a954f6a` of this repository holds a cleaned form of three loader parts that were cut from goofi
-to keep the change small: the capability gate, the unmap with its holds, and a node's own
-thread-locals. Every number here is the study's, from hosted runners with a test signer, and was
+`a954f6a` of this repository holds the study's own loader, which linked the objects in memory on
+every OS, with its capability gate, its unmap with holds, and a node's own thread-locals. It was
+3,100 lines of low-level code and is not in goofi: `rust-lld` does that work. Every number here is the study's, from hosted runners with a test signer, and was
 not measured again.
 
 ## Constraints
@@ -23,7 +23,8 @@ not measured again.
   rights, no change of a system setting, no third-party prerequisite.
 - A node that the user writes at run time has the speed and the features of a native node, with
   SAC on, and is wrapped safely.
-- One path for a node on every OS. Only what the OS forces differs (`objload/os`).
+- One path for a node on every OS. Only what the OS forces differs: Windows opens the finished
+  library with goofi's own 250 lines (`goofi_build::link::mapped`).
 - goofi's release files can be signed. A file made on the user's machine cannot: SAC blocks a
   node as a DLL (error 4551), a program built on the machine, and a signature made there.
 
@@ -32,21 +33,22 @@ not measured again.
 - **A release** is made and signed by CI, one for each OS and architecture. The install root,
   per user, holds a small launcher, one immutable tree for each goofi version, and one tree for
   each component (the node toolchain, `uv`, the two interpreters, `ffmpeg`). The node toolchain
-  is the minimal set for one `rustc` call: no cargo, no linker, no network.
-- **The runtime library** lies in the version tree (`rt/<tag>/`), signed, with the objects of
-  the shipped nodes. Windows judges the signed program and the signed runtime DLL, and nothing
-  else of a node load. On macOS the program needs the `allow-jit` entitlement.
-- **Safety is a declaration and a consent check, not a sandbox.** The loader sorts the names
+  is the minimal set for one `rustc` and one `rust-lld` call: no cargo, no network.
+- **The runtime library** lies in the version tree (`rt/<tag>/`), signed, with the libraries of
+  the shipped nodes. Windows judges the signed program, the signed runtime DLL, the signed
+  compiler and the signed linker, and nothing else of a node load. On macOS a hardened program
+  needs the `disable-library-validation` entitlement to open a node made on the machine.
+- **Safety is a declaration and a consent check, not a sandbox.** goofi sorts the names
   that a node imports into capability classes and refuses a node whose grant does not hold one.
   No hard containment reached native speed: Wasmtime (19 % to 112 % slower), wasm compiled back
   to Rust or C (1.03 to 1.17), a confined child process (2.5 to 8 times on a light call).
 - **Trust.** A session is `own`, `restricted` or `trusted`. A patch that this install saved
   (an HMAC tag inside the `.gfi`, keyed by the install) opens as `own`; any other opens
   `restricted`, which runs no code of the patch until the user trusts it in the browser.
-- **Reload.** An edit unmaps the image of the build before when its last hold goes (a thread it
-  started, a thread-local value with a destructor). The addresses stay reserved with no access.
+- **Reload.** An edit closes the library of the build before when its last hold goes (a thread it
+  started, a thread-local value with a destructor).
 - **Bundles with dependencies.** The signed `cargo` drives the build with goofi as its
-  `RUSTC_WRAPPER`; no linker runs. A build script is linked in memory by the signed program. A
+  `RUSTC_WRAPPER`. A build script is a library that the signed program puts in memory. A
   proc macro comes only from a prebuilt, signed set. C code: the release makes the C objects of
   the libraries it knows with each system's own compiler (one bundled C compiler is rejected:
   up to 1.25 times slower).
@@ -73,8 +75,8 @@ not measured again.
   binary of another vendor (a VST3 plug-in, an ASIO driver, a Python package outside goofi's
   index) passes or fails on that vendor's signature; a refusal is reported and is not fatal.
 - **Rejected.** WebAssembly as the node path; goofi itself as unsigned objects; an update built
-  on the user's machine; a node as a DLL; a loader of goofi's own for third-party binaries; a
-  setting the user must change; Docker, WSL, a virtual machine; a cache of the link on disk;
+  on the user's machine; a node as a DLL that Windows opens; a loader of goofi's own for third-party binaries; a
+  setting the user must change; Docker, WSL, a virtual machine;
   MSIX or the Microsoft Store as the main channel.
 
 ## Remaining
@@ -84,30 +86,22 @@ The node path. A prototype of each item is on the study branch.
 - **The capability gate** (`a954f6a`): the classes, the refusal with its chain of functions,
   the checked versions of `syscall` and `dlsym`, and the check that a compile read no file
   outside the node's directory. Today a node binds any name of the runtime library and of the
-  process, as a node library did before.
-- **Unmap on edit** (`a954f6a`). goofi keeps every image for the life of the process, so each
-  edit of an in-process node adds an image.
-- **A node's own thread-locals** (`a954f6a`). Today an object with thread-local data is refused
-  with the reason; std's thread-locals are reached. Past a full arena the study builds the node
-  again with the call model (`-Z tls-model=emulated`).
-- **The memory functions on Windows**: the dynamic C runtime for goofi's binaries, and `memcpy`
-  and its family bound from the `vcruntime140.dll` beside the program (1.05 to 1.20 of a
-  library's speed on a node that only copies, with the static runtime of today).
+  process.
+- **Close on edit.** goofi keeps every node library open for the life of the process, so each
+  edit of an in-process node adds one.
+- **A node's own thread-locals on Windows** (`a954f6a`). Linux and macOS give a node its own; on
+  Windows a node with one is refused with the reason. std's thread-locals are reached everywhere.
 - **Shadow stacks**: the `/CETCOMPAT` mark, and the registration of a node's own `catch` by a
   second process.
-- **Windows runs no situation** (`windows-cleanup.md`): its CI job boots, which builds and
-  links the shipped nodes. The macOS job runs the node situations.
-- **Frame names.** An image has no file, so a backtrace through node code has no names.
-- **Objective-C in a node.** The Mach-O reader refuses an object with selector references.
-- **Load time.** The first load of a large bundle takes 28 to 115 ms, where a library opens in
-  3 to 8 ms. The loader maps every section; the study dropped what no entry reaches.
+- **Frame names on Windows.** A library in memory has no file, so a backtrace through node code
+  has no names there.
 - **The trust gate, the `system` grant and `goofi_sdk::device`, bundles with dependencies.**
 - **The speed rule**, then rows on a real Windows PC and a real Mac. Open rows above 1.00: the
   audio call 1.02 to 1.04 on Windows on Arm and Linux x64.
 
 Release and install. The distribution, its installer and the release workflow are in goofi.
 
-- The distribution today: the runtime library and the objects of the shipped nodes are files
+- The distribution today: the runtime library and the libraries of the shipped nodes are files
   of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
   the Python installs and environments, their bytecode and the caches are in the home's runtime,
   made at a start. The first start in a home fetches the two Pythons (uv's release host,
@@ -120,8 +114,8 @@ Release and install. The distribution, its installer and the release workflow ar
   are there; a home that is wiped makes the environments again without those packages. The
   program's library search list names the build machine's Python install after the
   distribution's. No licence text of a carried component is in it.
-- The Rust compiler and its standard library are most of the archive that is left. They can be
-  a fetched component too: a pinned and checked download at the first start that builds a node.
+- The Rust compiler, its linker and its standard library are most of the archive that is left.
+  They can be a fetched component too: a pinned and checked download at the first start that builds a node.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version
   or a newer one; `libasound.so.2` on Linux; on Windows the Visual C++ runtime that the program
   imports beyond `vcruntime140`.
@@ -158,11 +152,12 @@ Owner decisions. The study branch gives the reasons and, where it has one, a rec
 
 ## Not verified
 
-- The node path under Smart App Control itself: the enforced runs used a stand-in policy with a
-  test signer. A Mac with System Integrity Protection on; notarization.
+- The node path under Smart App Control itself: the study's enforced runs used a stand-in policy
+  with a test signer, and the study's loader. goofi asks Windows for the same memory now and fills
+  it with a library in place of linked objects; no enforced run has seen that. A Mac with System Integrity Protection on; notarization.
 - Speed on a real PC and on macOS. A discrete GPU, Bluetooth on Windows, a 16 KiB or 64 KiB
   AArch64 Linux kernel.
-- The loader on Windows on Arm, an Intel Mac and AArch64 Linux: CI runs Linux x64, Windows x64
+- A node's library on Windows on Arm, an Intel Mac and AArch64 Linux: CI runs Linux x64, Windows x64
   and macOS on Apple silicon; the other three are type-checked only.
 - The release workflow: no tag was pushed, so no run built the release profile, and no release
   page served a file to the installer. The installer under a power loss, and in a Git Bash

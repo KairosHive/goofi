@@ -945,7 +945,7 @@ pub fn seed_skills(mount: &std::path::Path) {
     }
 }
 
-/// The shipped bundles. The runtime library of this build and the objects of their Rust nodes
+/// The shipped bundles. The runtime library of this build and the libraries of their Rust nodes
 /// are files too, where the build of goofi or the distribution has them, so a shipped node loads
 /// with no toolchain.
 fn shipped_roots() -> Vec<PathBuf> {

@@ -63,8 +63,11 @@ fn dist(out: &Path) -> Result<(), String> {
     let compiler = |p: &PathBuf| ["librustc_driver", "libLLVM", "libstd-"].iter().any(|lib| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(lib)));
     copy_files(&sysroot.join("lib"), &dist.toolchain().join("lib"), compiler).map_err(io)?;
     // The standard library, without the sanitizer runtimes: no node is built with one.
-    let std = Path::new("lib").join("rustlib").join(host_triple()?).join("lib");
+    let host = Path::new("lib").join("rustlib").join(host_triple()?);
+    let (std, tools) = (host.join("lib"), host.join("bin"));
     copy_files(&sysroot.join(&std), &dist.toolchain().join(&std), |p| !p.to_string_lossy().contains("_rt.")).map_err(io)?;
+    // The linker of a node.
+    copy_files(&sysroot.join(&tools), &dist.toolchain().join(&tools), |p| p.file_stem().is_some_and(|s| s == "rust-lld")).map_err(io)?;
     std::fs::copy(&uv, bin.join(uv.file_name().unwrap_or_default())).map_err(io)?;
 
     progress::report("Copying the SDK crates, the node bundles and the goofi wheel");
@@ -73,7 +76,7 @@ fn dist(out: &Path) -> Result<(), String> {
     for lib in &built.closure {
         std::fs::copy(lib, dist.sdk().join(lib.file_name().unwrap_or_default())).map_err(io)?;
     }
-    // The node bundles, with the runtime library and the objects that the build of goofi made.
+    // The node bundles, with the runtime library and the node libraries that the build of goofi made.
     copy_tree(&layout::bundles(), &dist.bundles()).map_err(io)?;
     let library = goofi_build::library_path(&dist.build(), &built.tag);
     std::fs::create_dir_all(library.parent().unwrap_or(out)).and_then(|()| std::fs::copy(&built.library, &library)).map_err(io)?;
@@ -81,8 +84,8 @@ fn dist(out: &Path) -> Result<(), String> {
     let nodes = std::fs::read_dir(dist.bundles()).map_err(io)?.flatten().flat_map(|bundle| std::fs::read_dir(bundle.path()).into_iter().flatten().flatten());
     for node in nodes.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let Some(sdk) = std::fs::read_to_string(&node).ok().as_deref().and_then(goofi_build::sdk_of) else { continue };
-        let objects = goofi_build::built(sdk, &node).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
-        copy_tree(&objects, &dist.build().join(objects.strip_prefix(&base).unwrap_or(&objects))).map_err(io)?;
+        let build = goofi_build::built(sdk, &node).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
+        copy_tree(&build, &dist.build().join(build.strip_prefix(&base).unwrap_or(&build))).map_err(io)?;
     }
     // macOS links the embedded interpreter's library under the absolute name uv gave it at
     // install, which no search path answers: the library goes beside the copied program, as the

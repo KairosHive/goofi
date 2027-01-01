@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [build-dependencies]
-# The node pipeline, run here over the shipped bundles so a boot finds their objects built.
+# The node pipeline, run here over the shipped bundles so a boot finds their Rust nodes built.
 goofi-build = { path = "../goofi-build" }
 # Where the pipeline's output goes: the same runtime a goofi from this build reads.
 goofi-supervisor = { path = "../goofi-supervisor" }

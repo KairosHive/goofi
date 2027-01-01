@@ -74,9 +74,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
   builds with `cargo`, `npm` and `uv` from PATH. A distribution is one
-  directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
-  `uv`, the goofi wheel, and the node bundles with the runtime library
-  and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
+  directory (`layout::Dist`): the program, `rustc` with `rust-lld` and the standard library, the
+  SDK crates, `uv`, the goofi wheel, and the node bundles with the runtime library
+  and the libraries of their Rust nodes. It needs and runs no cargo, rustc, uv,
   Python, node, npm or git of the machine. It holds only what goofi cannot make or fetch again,
   and no start writes into it: what goofi makes (the Python installs and environments, bytecode,
   every cache) is in the home's runtime, made at a start and never at an install, and made again
@@ -117,13 +117,14 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Pitch is Hz on the signal plane and volts per octave on the audio plane (0 V is C4). Scales
   come from `goofi_core::scale`.
 - Rust nodes are `.rs` files built against `goofi_sdk`, which has one module for each engine.
-  `goofi_build` compiles a node to objects with one `rustc` call against the SDK rlibs, and links
-  them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
-  crates a node may use), which a checkout's cargo builds from its sources under the profile
-  `rt`; a distribution holds the SDK rlibs and runs no cargo. No library of a node is made,
-  an image stays mapped for the life of the process, and an object with thread-local data of
-  its own is refused. A signal node built after the boot scan runs hosted in `goofi host`, over
-  the exchange a Python node's child uses; audio links its objects in-process. The
+  `goofi_build` compiles a node with one `rustc` call against the SDK rlibs, and the toolchain's
+  `rust-lld` links it into one library against one runtime library (`goofi_rt`: std, the SDK and
+  the crates a node may use), which a checkout's cargo builds from its sources under the profile
+  `rt`; a distribution holds the SDK rlibs and runs no cargo. A node's library stays open for the
+  life of the process. Linux and macOS open it; on Windows goofi puts it in memory itself
+  (`goofi_build::link::mapped`), because Smart App Control lets Windows open no library that was
+  made on the machine. A node has no `thread_local!` of its own there. A signal node built after the boot scan runs hosted in `goofi host`, over
+  the exchange a Python node's child uses; audio opens its library in-process. The
   graphics engine runs `.wgsl` shaders, and Python or Rust nodes: the render thread calls such
   a node at its place in the tick and waits.
 - goofi owns two Python environments (`layout::PythonEnv`). `expressions` holds numpy alone: the

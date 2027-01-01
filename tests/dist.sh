@@ -131,7 +131,7 @@ fi
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/.local/bin" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
-# objects of the user's nodes alone. A start writes nothing beside a shipped node file.
+# builds of the user's nodes alone. A start writes nothing beside a shipped node file.
 stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name 'Plugin*' -print)
 stray=$stray$(find "$dist" -newer "$home/held")
 if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/nodes > /dev/null; then

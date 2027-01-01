@@ -970,7 +970,6 @@ version = "3.0.0"
 dependencies = [
  "goofi-core",
  "goofi-supervisor",
- "libc",
  "libloading 0.8.9",
  "serde_json",
  "sha2",

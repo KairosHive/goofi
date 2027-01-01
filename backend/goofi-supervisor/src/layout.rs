@@ -154,7 +154,7 @@ impl Dist {
         self.root.join("node-bundles")
     }
 
-    /// The runtime library and the objects of the bundles' Rust nodes, laid out as a runtime's
+    /// The runtime library and the libraries of the bundles' Rust nodes, laid out as a runtime's
     /// `build` is.
     pub fn build(&self) -> PathBuf {
         self.root.join("build")

@@ -10,11 +10,8 @@ license.workspace = true
 goofi-supervisor = { path = "../goofi-supervisor" }
 # The layout number of a frame: the runtime library is opened only where it has this program's.
 goofi-core = { path = "../goofi-core" }
-# A plug-in of another vendor (VST3) is a library the system loads; a node never is.
+# A node, the runtime library and a plug-in of another vendor (VST3) are libraries.
 libloading = "0.8"
 sha2 = "0.10"
 # cargo's messages of the runtime library's build: its tag, its file and the rlibs of the SDK.
 serde_json = "1"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

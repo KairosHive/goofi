@@ -1,5 +1,5 @@
 //! An `.rs` node file: the SDK whose `export!` it spells is the engine it declares, and the
-//! image of the objects built from it answers its declaration.
+//! library built from it answers its declaration.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub(crate) fn build(path: &Path) {
     }
 }
 
-/// The objects a build left for these bytes, described. One built after boot is described and
+/// The library a build left for these bytes, described. One built after boot is described and
 /// run by a child of `host`, where its SDK takes one, so a re-authored node's newest build runs.
 pub(crate) fn read(path: &Path, host: Option<&Path>, booted: bool, described: &Mutex<HashMap<PathBuf, String>>) -> Result<Read, super::Failed> {
     let sdk = sdk_of(path)?;
@@ -52,7 +52,7 @@ pub(crate) fn read(path: &Path, host: Option<&Path>, booted: bool, described: &M
     Ok(Read { intro: Arc::new(intro), body: Body::Rust { artifact, host } })
 }
 
-/// What a built node says it is, read by a child so its image never enters this process.
+/// What a built node says it is, read by a child so its code never enters this process.
 fn describe(host: &Path, artifact: &Path) -> Result<String, String> {
     let mut cmd = std::process::Command::new(host);
     cmd.arg("host").arg("describe").arg(artifact);

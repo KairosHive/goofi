@@ -55,7 +55,7 @@ fn prebuild_nodes(started: SystemTime) {
     for watched in runtime.sources.iter().chain(&[checkout.join("Cargo.lock"), checkout.join("Cargo.toml")]) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
-    // Watched as the objects are, and dated as this run's product when this run placed it.
+    // Watched as the nodes are, and dated as this run's product when this run placed it.
     if std::fs::metadata(&runtime.library).and_then(|m| m.modified()).is_ok_and(|placed| placed > started) {
         date_tree(&runtime.library, started);
     }
@@ -65,8 +65,8 @@ fn prebuild_nodes(started: SystemTime) {
         let held = goofi_build::built(sdk, &path).is_ok();
         let dir = goofi_build::ensure(sdk, &path)
             .unwrap_or_else(|why| panic!("the shipped node {} does not build:\n{why}", path.display()));
-        // Watched, so objects removed or replaced by hand re-run this script; those built here
-        // are dated as this run's product, so a build after reads them as current.
+        // Watched, so a library removed or replaced by hand re-run this script; one built here
+        // is dated as this run's product, so a build after reads them as current.
         if !held {
             date_tree(&dir, started);
         }
