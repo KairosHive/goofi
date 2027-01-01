@@ -12,7 +12,8 @@ with no tool of the machine, and signs its code with the command it is given; `i
 installs, updates and removes it; `tests/dist.sh` is the gate of both in CI on Linux x64,
 Windows x64 and macOS on Apple silicon; the release workflow builds, signs and gates the files
 for a tag on main, and `tests/sac.ps1` is its gate of Smart App Control. No publisher identity
-is set up, so a tag stops before it builds. Everything else in this
+is set up, so a tag's files carry no signature; a run by hand signs with a test identity.
+Everything else in this
 file is a decision of the study (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
 long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit
 `a954f6a` of this repository holds the study's own loader, which linked the objects in memory on
@@ -62,7 +63,11 @@ under "Measured on 2027-01-01".
 - **Python.** On Windows the interpreters are the Python Software Foundation's own builds, from
   its NuGet packages, which Smart App Control runs as they are. numpy is a wheel of the
   distribution, which the release signs. goofi starts a Python tool as `python -m <tool>`.
-  The packages of the node bundles carry no signature that Windows trusts: see Open.
+  goofi signs no other package (owner, 2027-01-01). The packages of the node bundles and the
+  ones that a user adds come from PyPI, and most of their files have no signature: under
+  Smart App Control they depend on the answer of Microsoft's cloud, and goofi reports a node
+  whose package is blocked as unavailable. A set that the release signs would not cover what a
+  user adds at run time, and would hold each package at the release's version.
 - **Install.** One door now, the same on the three systems: `install.sh` from the release page
   (`curl | sh`; Git Bash on Windows), per user. It installs, updates and removes. goofi is in
   two places, the program directory (`GOOFI_INSTALL`, else `~/.local/share/goofi`) and its home
@@ -83,8 +88,8 @@ under "Measured on 2027-01-01".
   code-signing identity on Windows, Developer ID and notarization on macOS, minisign on the
   manifest. Linux has no signature that the system reads.
 - **Scope of the SAC promise.** goofi and every file goofi ships or builds never hit SAC. A
-  binary of another vendor (a VST3 plug-in, an ASIO driver, a Python package outside goofi's
-  index) passes or fails on that vendor's signature; a refusal is reported and is not fatal.
+  binary of another vendor (a VST3 plug-in, an ASIO driver, a Python package other than
+  numpy) passes or fails on that vendor's signature; a refusal is reported and is not fatal.
 - **Rejected.** WebAssembly as the node path; goofi itself as unsigned objects; an update built
   on the user's machine; a node as a DLL that Windows opens; a loader of goofi's own for third-party binaries; a
   setting the user must change; Docker, WSL, a virtual machine;
@@ -161,13 +166,8 @@ Owner decisions. The study branch gives the reasons and, where it has one, a rec
 - Bundles with dependencies: a signed cargo in the toolchain, the proc macro set, build scripts.
   What answers a C compile call that the release's index does not hold. gitoxide or MinGit.
 - The publisher identities: a public code-signing certificate for Windows and an Apple
-  Developer ID. Until they exist a tag publishes nothing. Who holds the two root keys, and
-  which legal entity signs.
-- The Python packages of the node bundles under Smart App Control, which blocked most of their
-  files (measured). Either the release signs and serves the wheels of the pinned closure (157
-  packages on Windows, a host for them, and the legal review of NDI and the others), or goofi
-  reports those nodes as unavailable on such a PC. Until then an install of other packages
-  can also put PyPI's numpy in the place of the signed one.
+  Developer ID. Until they exist a tag publishes files with no signature, which Smart App
+  Control does not run. Who holds the two root keys, and which legal entity signs.
 - A door for Windows with no Git Bash: its own programs carry no signature, and Smart App
   Control blocked them in three rounds of four (measured).
 - Crash isolation: a node that the user edits runs in process, or in the hosted child.

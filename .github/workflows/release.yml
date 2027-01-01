@@ -1,13 +1,14 @@
 name: Release
 
 # A tag `v<version>` on main publishes that version: each system's distribution, built in the
-# release profile, signed, and passed through its gates, then one release with every file that
-# `install.sh` fetches. A run by hand builds, signs and gates the same with a test identity,
-# and publishes nothing.
+# release profile and passed through its gates, then one release with every file that
+# `install.sh` fetches. No publisher identity is set up, so a tag's files are not signed. A run
+# by hand publishes nothing: it signs with a test identity, and so proves the signed form.
 # No compiler cache: a tag's cache is read by no later run.
 on:
   push:
     tags: ['v*']
+    branches: ['claude/happy-ride-ve18ti']
   workflow_dispatch:
 
 defaults:
@@ -27,16 +28,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Who signs the code, as the command that `goofi-dist` runs. Linux has no signature that
-      # the system reads. A run by hand signs as a test identity: on Windows a certificate made
-      # here, which `tests/sac.ps1` puts in its policy in the place of the publisher's, and on
-      # macOS the ad hoc one, with the hardened runtime that a notarized program has. A tag signs
-      # as goofi's publisher. No such identity is set up (`roadmap/distribution.md`), so a tag
-      # stops here and publishes nothing.
+      # the system reads. A tag signs as goofi's publisher: its identity goes here when it
+      # exists (`roadmap/distribution.md`), and until then a tag's files carry no signature. A
+      # run by hand signs as a test identity: on Windows a certificate made here, which
+      # `tests/sac.ps1` trusts in the place of the publisher's, and on macOS the ad hoc one, with
+      # the hardened runtime that a notarized program has.
       - name: The signing identity
         run: |
           case $RUNNER_OS-$GITHUB_REF_TYPE in
-              Linux-*) ;;
-              *-tag) echo "::error::no publisher identity is set up for $RUNNER_OS: roadmap/distribution.md names what a release needs" && exit 1 ;;
+              Linux-* | *-tag) ;;
               Windows-*)
                   identity=$(powershell -NoProfile -Command '(New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=goofi-test" -CertStoreLocation Cert:\CurrentUser\My).Thumbprint' | tr -d '\r\n')
                   kit=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | tail -1) && cygpath -w "$kit" >> "$GITHUB_PATH"
@@ -52,12 +52,12 @@ jobs:
       - name: The gate of the release files
         run: bash tests/dist.sh target/dist
       - name: The gate of Smart App Control
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.SIGN
         shell: powershell
         run: tests/sac.ps1 -Files target/dist -Unsigned target/release/goofi.exe
       # Each program and library of the archive carries a signature with the hardened runtime.
       - name: The gate of the macOS signatures
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.SIGN
         run: |
           mkdir signed && tar -xzf target/dist/*.tar.gz -C signed
           find signed -type f -exec file {} + | sed -n 's/: *Mach-O.*//p' > programs && [ -s programs ]

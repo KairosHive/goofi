@@ -45,14 +45,19 @@ fn foundation(pin: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(install.join("python.exe")))
 }
 
-/// `uv pip install` into `py` of what goofi itself runs on. A distribution that holds a numpy
-/// wheel (the one for Windows, where the release signs numpy's files) takes every package from
-/// its wheels and none from an index.
+/// The wheels of a distribution that holds numpy's: the one for Windows, where the release
+/// signs numpy's files.
+fn own_wheels() -> Option<PathBuf> {
+    let numpy = |wheels: &PathBuf| std::fs::read_dir(wheels).is_ok_and(|mut held| held.any(|file| file.is_ok_and(|file| file.file_name().to_string_lossy().starts_with("numpy-"))));
+    layout::dist().map(|dist| dist.wheels()).filter(numpy)
+}
+
+/// `uv pip install` into `py` of what goofi itself runs on. A distribution with [`own_wheels`]
+/// takes every package from them and none from an index.
 fn install_own(py: &Path) -> Command {
     let mut cmd = uv(["pip", "install", "--python"]);
     cmd.arg(py);
-    let numpy = |wheels: &PathBuf| std::fs::read_dir(wheels).is_ok_and(|mut held| held.any(|file| file.is_ok_and(|file| file.file_name().to_string_lossy().starts_with("numpy-"))));
-    if let Some(wheels) = layout::dist().map(|dist| dist.wheels()).filter(numpy) {
+    if let Some(wheels) = own_wheels() {
         cmd.arg("--no-index").arg("--find-links").arg(wheels);
     }
     cmd
@@ -177,8 +182,13 @@ pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
         (false, _) => install(env, packages, true),
         (true, PythonEnv::Expressions) => run(install_own(&interpreter(env)?).args(["--upgrade", NUMPY]), "update numpy in expressions"),
         (true, PythonEnv::Nodes) => {
-            let mut cmd = pip_install(&interpreter(env)?, &requirements(&layout::bundle_dirs()), false)?;
-            run(cmd.args(["--upgrade", NUMPY]), "update the nodes' packages")
+            let py = interpreter(env)?;
+            // The numpy of a distribution's own wheels stays: an index has no signed one.
+            let numpy = match own_wheels() {
+                Some(_) => format!("numpy=={}", query(&py, "import numpy;print(numpy.__version__)").ok_or("the nodes' environment holds no numpy")?),
+                None => NUMPY.to_string(),
+            };
+            run(pip_install(&py, &requirements(&layout::bundle_dirs()), false)?.args(["--upgrade", &numpy]), "update the nodes' packages")
         }
     }
 }

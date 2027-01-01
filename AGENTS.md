@@ -84,8 +84,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   first start of a version: that start needs the network, and a start after it needs none.
   Windows runs under Smart App Control only code with a signature that it trusts. So there the
   Pythons are the Python Software Foundation's own builds (`goofi_build::python::foundation`),
-  numpy is a wheel of the distribution, and the release signs every file of the distribution
-  that Windows loads.
+  numpy is a wheel of the distribution, and a release that signs does so for every file of the
+  distribution that Windows loads. Another Python package is its maker's: Windows runs it or
+  blocks it, and goofi signs none.
   It is a build target, not a command: `goofi-dist <dir> [<sign>...]`, a second program of the
   same cargo build, writes the release files, which are the distribution as one archive and
   `version`, and signs the code in it with the command `<sign>`.

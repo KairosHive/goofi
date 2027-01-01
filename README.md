@@ -76,7 +76,8 @@ curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.
 ```
 
 A release exists from the first version tag on; before that, make the release files from a
-checkout, as below. The installer shows its plan and asks before it changes anything. With no
+checkout, as below. Its files are not signed yet: Windows with Smart App Control on does not
+run them. The installer shows its plan and asks before it changes anything. With no
 goofi installed it installs one: proceed, choose another directory, or cancel. Run it again to
 update goofi or to remove it. It puts the program in `~/.local/share/goofi` and that directory
 on the PATH of new terminals, so `goofi` starts it: one line in the files your shell reads at
