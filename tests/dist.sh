@@ -23,9 +23,9 @@ case "$(uname -s)" in
 esac
 # The place of the program, which is not the installer's default: the installer finds it again
 # only by what it put on the PATH of new terminals. And a start file of the user, with a byte
-# that is no text: the installer leaves it whole.
+# that is no text and with blank lines at its end: the installer leaves it whole.
 place=$home/programs/goofi
-printf 'export MINE="\351"\n' > "$home/.profile" && cp "$home/.profile" "$home/mine"
+printf 'export MINE="\351"\n\n\n' > "$home/.profile" && cp "$home/.profile" "$home/mine"
 # The home goes at the end, and the goofi of the gate before it: on Windows the PATH of the
 # user names it. The distribution is read-only during the starts, and a removal needs it
 # writable: an early end gives that back.

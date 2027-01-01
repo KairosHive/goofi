@@ -41,9 +41,9 @@ ask() {
 # PowerShell changes the value there as it is spelled, and a variable that it removes tells
 # the programs that run. Elsewhere it is one line in the files that a shell of this user reads
 # at its start: the profile, the files of bash and zsh that exist, and the file of zsh where
-# that is the shell. An `add` puts the line at the end of a file, and a `remove` writes the
-# file again without it, byte for byte. No file is removed. What cannot be written is named,
-# with what to write.
+# that is the shell. An `add` puts the line at the end of a file, after a line break. A
+# `remove` writes the file again without the line, and every other byte as it is. No file is
+# removed. What cannot be written is named, with what to write.
 on_path() {
     case $(uname -s) in
         MINGW* | MSYS*)
@@ -56,6 +56,7 @@ $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 if (-not $key) { exit 1 }
 $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
 $held = @(([string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })
+if (-not $?) { exit 1 }
 $kept = @($held | Where-Object { $_ -ne $env:GOOFI_PATH_DIR })
 if ($env:GOOFI_PATH_DO -eq 'add') { $kept = @($env:GOOFI_PATH_DIR) + $kept }
 $goofi = $held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Where-Object { Test-Path -LiteralPath ($_ + '\toolchain') } | Select-Object -First 1
@@ -83,12 +84,11 @@ POWERSHELL
                 # is, and a line that is no text of the locale stops no tool.
                 if LC_ALL=C grep -aqxF "$line" "$file" 2> /dev/null; then
                     [ "$1" != add ] || continue
-                    rest=$(mktemp)
-                    # Through the file, which can be a link to where the user keeps it. grep
-                    # answers 1 when no other line is left.
-                    { LC_ALL=C grep -avxF "$line" "$file" > "$rest" || [ $? = 1 ]; } && (exec 2> /dev/null && cat "$rest" > "$file") \
-                        || note "could not write $(shown "$file"): remove this line from it: $line"
-                    rm -f "$rest"
+                    # Through the file, which can be a link to where the user keeps it, from a
+                    # copy without the line. grep answers 1 when no other line is left. A
+                    # write that fails leaves the copy.
+                    rest=$(mktemp) && { LC_ALL=C grep -avxF "$line" "$file" > "$rest" || [ $? = 1 ]; } && (exec 2> /dev/null && cat "$rest" > "$file") && rm -f "$rest" \
+                        || note "could not write $(shown "$file"): remove this line from it: $line${rest:+ (a copy without it: $rest)}"
                 elif [ "$1" = add ]; then
                     # After a line break, which a file can lack at its end.
                     (exec 2> /dev/null && { [ -z "$(tail -c 1 "$file")" ] || echo; echo "$line"; } >> "$file") || note "could not write $(shown "$file"): add this line to it: $line"
