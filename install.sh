@@ -34,7 +34,7 @@ say() { printf '%s\n' "$*"; }
 step() { say "  $green$ok$off $*"; }
 note() { say "    $dim$dot $*$off"; }
 fail() {
-    cooked
+    cooked || :
     say "  $red$no The installer stopped.$off" >&2
     say "    $red$*$off" >&2
     exit 1
@@ -45,7 +45,7 @@ fail() {
 whole() {
     case $1 in "~" | "~/"*) set -- "$HOME${1#"~"}" ;; esac
     case $(uname -s) in
-        MINGW* | MSYS*) set -- "$(cygpath -am "$1")" ;;
+        MINGW* | MSYS*) set -- "$(cygpath -am -- "$1")" ;;
         *)
             case $1 in /*) ;; *) set -- "$PWD/$1" ;; esac
             set -- "$(say "$1" | tr -s /)"
@@ -275,9 +275,9 @@ main() {
     else
         unset first
         exec 3< /dev/null
-        if (: <> /dev/tty) 2> /dev/null; then
+        if saved=$({ stty -g < /dev/tty; } 2> /dev/null); then
             exec 3< /dev/tty 4> /dev/tty
-            person=1 saved=$(stty -g < /dev/tty)
+            person=1
             [ "${TERM-}" = dumb ] || tui=1
         fi
     fi
@@ -332,11 +332,11 @@ fresh() {
 # program directory and a removal takes both away. Neither is the root of a drive or holds the
 # user's own home, as the system names the two, and neither holds the other.
 apart() {
-    mine=$(cd "$HOME" && pwd -P)
+    mine=$(cd "$HOME" 2> /dev/null && pwd -P) || mine=$user
     for place in "$root" "$home"; do
         held=$(cd "$place" 2> /dev/null && pwd -P) || held=$place
         case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
-        case $mine/ in "${held%/}"/*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
+        case $mine/ in "${held%/}/"*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
     done
     case $home/ in "$root"/*) fail "the home of goofi is in its program directory: $home" ;; esac
     case $root/ in "$home"/*) fail "the program directory is in the home of goofi: $root" ;; esac
