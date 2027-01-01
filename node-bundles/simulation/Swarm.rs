@@ -5,6 +5,9 @@ use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{Clock, Rng, bytes, square};
 
+#[path = "_model.rs"]
+mod model;
+
 /// Whether the box wraps for this model. Gravity and the swarmalators need real distance, so they
 /// bounce off the walls instead.
 fn wraps(model: &str) -> bool {
@@ -308,15 +311,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.02], min: 1.0e-4, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the layout, the colours and the drawn attraction matrix. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the layout, the colours and the drawn attraction matrix. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Scatter the particles again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("Steps per second of real time. Particle state is a snapshot, so there is no block mode."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time. Particle state is a snapshot, so there is no block mode.", &[60.0], 1000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

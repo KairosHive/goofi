@@ -1,9 +1,12 @@
 //! Boolean — Kauffman's random Boolean network. Every unit reads K others through a truth table
 //! drawn once; `connections` is the knob the edge of chaos sits on, at about 2.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng};
+
+#[path = "_model.rs"]
+mod model;
 
 #[derive(Default)]
 struct Boolean {
@@ -51,18 +54,12 @@ impl Node for Boolean {
         }
 
         let noise = p.f64("boolean", "noise").unwrap_or(0.0).clamp(0.0, 1.0);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(20.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut states = vec![0f32; n * cols];
-        let mut activity = vec![0f32; cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 20.0) else { return Ok(()) };
+        let mut states = vec![0f32; n * run.cols];
+        let mut activity = vec![0f32; run.cols];
         let mut next = vec![false; n];
-        for t in 0..steps {
+        for t in 0..run.steps {
             let mut changed = 0;
             for (i, slot) in next.iter_mut().enumerate() {
                 let mut row = 0usize;
@@ -81,27 +78,24 @@ impl Node for Boolean {
                 *slot = on;
             }
             self.state.copy_from_slice(&next);
-            if block {
+            if run.block {
                 for (i, on) in self.state.iter().enumerate() {
-                    states[i * cols + t] = *on as u8 as f32;
+                    states[i * run.cols + t] = *on as u8 as f32;
                 }
                 activity[t] = changed as f32 / n as f32;
             } else {
                 activity[0] = changed as f32 / n as f32;
             }
         }
-        if !block {
+        if !run.block {
             for (i, on) in self.state.iter().enumerate() {
                 states[i] = *on as u8 as f32;
             }
         }
 
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("unit{i}").into())).collect();
-        let shape = if block { vec![n, cols] } else { vec![n] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("state", Data::array_f32(shape, bytes(&states), meta)?);
-        let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), scalar)?);
+        out.set("state", run.rows(&states, names)?);
+        out.set("activity", run.series(&activity)?);
         Ok(())
     }
 
@@ -141,16 +135,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Chance a unit flips against its rule, which is what shakes a frozen network."),
         ..ParamDecl::new("boolean", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the wiring, the rules and the starting state. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the wiring, the rules and the starting state. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Draw the network again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Updates per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[20.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Updates per second of real time, and the sample rate of an emitted block.", &[20.0], 1000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

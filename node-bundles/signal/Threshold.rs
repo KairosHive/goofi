@@ -4,6 +4,9 @@
 use goofi_core::{Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 /// One element's decision, when it last changed, and how long the comparison has disagreed.
 #[derive(Clone, Copy, Default)]
 struct State {
@@ -99,13 +102,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("threshold", "hold", ParamSpec::Num { default: &[0.0], min: 0.0, max: 3600.0, int: false, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

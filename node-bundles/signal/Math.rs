@@ -5,6 +5,9 @@
 use goofi_core::{Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 /// Bring `v` inside `[lo, hi]` the way `bound` says, or leave it where it is.
 fn bind(v: f32, lo: f32, hi: f32, bound: &str) -> f32 {
     match bound {
@@ -105,13 +108,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("range", "bound", ParamSpec::Str { default: "none", options: &["none", "clamp", "wrap", "fold"], refresh: false })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

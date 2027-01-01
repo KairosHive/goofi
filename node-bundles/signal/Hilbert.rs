@@ -2,17 +2,15 @@
 //! how fast that is turning. Per frame, so it follows a Buffer.
 
 use goofi_core::{resolve_axis, stream, Data, SlotType};
-use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, SlotDecl, Tag};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct Hilbert {
-    planner: FftPlanner<f32>,
-}
-
-impl Default for Hilbert {
-    fn default() -> Hilbert {
-        Hilbert { planner: FftPlanner::new() }
-    }
+    planner: shared::Planner,
 }
 
 impl Node for Hilbert {
@@ -31,8 +29,8 @@ impl Node for Hilbert {
             return Err(format!("needs at least 4 samples along the axis, got {n}").into());
         }
         let sfreq = d.meta().sfreq().ok_or("this node needs a frame that carries its sample rate")?;
-        let forward = self.planner.plan_fft_forward(n);
-        let inverse = self.planner.plan_fft_inverse(n);
+        let forward = self.planner.0.plan_fft_forward(n);
+        let inverse = self.planner.0.plan_fft_inverse(n);
 
         let lanes = stream::lanes(a.shape(), dim, a.as_bytes());
         let (mut env, mut ang, mut hz) = (Vec::new(), Vec::new(), Vec::new());
@@ -84,17 +82,8 @@ impl Node for Hilbert {
     }
 }
 
-static PARAMS: &[ParamDecl] = &[ParamDecl {
-    doc: Some("Which axis holds the samples. -1 is time."),
-    ..ParamDecl::new("hilbert", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-}];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static PARAMS: &[ParamDecl] = &[shared::axis("hilbert", &[-1.0], "Which axis holds the samples. -1 is time.")];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[
     OutputDecl { name: "envelope", kind: SlotType::Array },
     OutputDecl { name: "phase", kind: SlotType::Array },

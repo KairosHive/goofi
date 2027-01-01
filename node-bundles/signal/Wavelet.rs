@@ -3,16 +3,14 @@
 
 use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct Wavelet {
-    planner: FftPlanner<f32>,
-}
-
-impl Default for Wavelet {
-    fn default() -> Wavelet {
-        Wavelet { planner: FftPlanner::new() }
-    }
+    planner: shared::Planner,
 }
 
 /// One wavelet's answer at every frequency bin of a transform of length `n`.
@@ -63,8 +61,8 @@ impl Node for Wavelet {
                 (low.ln() + t * (high.ln() - low.ln())).exp()
             })
             .collect();
-        let forward = self.planner.plan_fft_forward(n);
-        let inverse = self.planner.plan_fft_inverse(n);
+        let forward = self.planner.0.plan_fft_forward(n);
+        let inverse = self.planner.0.plan_fft_inverse(n);
         let kernels: Vec<Vec<f32>> =
             freqs.iter().map(|f| kernel(kind, *f, cycles, sfreq, n)).collect();
 
@@ -122,10 +120,7 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("wavelet", "cycles", ParamSpec::Num { default: &[7.0], min: 1.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Which axis holds the samples. -1 is time."),
-        ..ParamDecl::new("wavelet", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("wavelet", &[-1.0], "Which axis holds the samples. -1 is time."),
     ParamDecl {
         doc: Some("The lowest frequency to look for, in Hz."),
         ..ParamDecl::new("range", "low", ParamSpec::Num { default: &[1.0], min: 0.01, max: 10_000.0, int: false, options: &[], face: Face::Plain })
@@ -143,13 +138,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("range", "scale", ParamSpec::Str { default: "linear", options: &["linear", "log"], refresh: false })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[
     OutputDecl { name: "out", kind: SlotType::Array },
     OutputDecl { name: "phase", kind: SlotType::Array },

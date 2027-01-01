@@ -5,6 +5,9 @@ use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
 
+#[path = "_model.rs"]
+mod model;
+
 #[derive(Default)]
 struct Hopfield {
     /// The stored memories, row-major `count * width`, drawn when nothing is wired.
@@ -168,15 +171,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Jitter on the state, which shakes it out of a shallow memory."),
         ..ParamDecl::new("hopfield", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the drawn memories and the starting state. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the drawn memories and the starting state. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Draw the memories again and start over."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("Updates per second of real time."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[30.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Updates per second of real time.", &[30.0], 1000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

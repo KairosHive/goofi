@@ -1,8 +1,11 @@
 //! Switch — one of several wires passes, chosen by number. With `index` in reference mode a
 //! signal chooses the route.
 
-use goofi_core::{Data, SlotType};
+use goofi_core::SlotType;
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+
+#[path = "_shared.rs"]
+mod shared;
 
 #[derive(Default)]
 struct Switch;
@@ -35,13 +38,7 @@ static PARAMS: &[ParamDecl] = &[ParamDecl {
     ),
     ..ParamDecl::new("switch", "index", ParamSpec::Num { default: &[0.0], min: 0.0, max: 63.0, int: true, options: &[], face: Face::Plain })
 }];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

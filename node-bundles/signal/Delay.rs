@@ -4,6 +4,9 @@
 use goofi_core::{resolve_axis, stream, Data, SlotType, Stream};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Delay {
     past: Stream,
@@ -66,19 +69,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Samples counts along the axis. Seconds uses sfreq, or delays whole frames at ufreq if no sample rate is set. Updates and seconds (ufreq) delay whole frames."),
         ..ParamDecl::new("delay", "unit", ParamSpec::Str { default: "samples", options: &["samples", "seconds", "seconds (ufreq)", "updates"], refresh: false })
     },
-    ParamDecl {
-        doc: Some("Which axis the delay runs along when it counts samples. -1 is time."),
-        ..ParamDecl::new("delay", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("delay", &[-1.0], "Which axis the delay runs along when it counts samples. -1 is time."),
     ParamDecl { doc: Some("Forget the past, so the node starts again from the next frame."), ..ParamDecl::new("delay", "reset", ParamSpec::Pulse) },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

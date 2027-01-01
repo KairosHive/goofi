@@ -7,16 +7,14 @@ use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Show, SlotDecl, Tag};
 
 const WELCH: &[Show] = &[Show { param: "mode", any_of: &["welch"] }];
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct Psd {
-    planner: FftPlanner<f32>,
-}
-
-impl Default for Psd {
-    fn default() -> Psd {
-        Psd { planner: FftPlanner::new() }
-    }
+    planner: shared::Planner,
 }
 
 impl Node for Psd {
@@ -59,7 +57,7 @@ impl Node for Psd {
         let taper = stream::window(taper, seg);
         // Dividing by `sfreq · Σw²` makes the result a DENSITY: the segment length cannot move a peak.
         let norm = 1.0 / (sfreq as f32 * taper.iter().map(|w| w * w).sum::<f32>());
-        let fft = self.planner.plan_fft_forward(seg);
+        let fft = self.planner.0.plan_fft_forward(seg);
 
         let freqs: Vec<f64> = (0..bins).map(|k| k as f64 * sfreq / seg as f64).collect();
         let low = p.f64("psd", "low").unwrap_or(0.0);
@@ -123,10 +121,7 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("psd", "window", ParamSpec::Str { default: "hann", options: &["hann", "hamming", "blackman", "rectangular"], refresh: false, })
     },
-    ParamDecl {
-        doc: Some("Which axis holds the samples. -1 is time."),
-        ..ParamDecl::new("psd", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("psd", &[-1.0], "Which axis holds the samples. -1 is time."),
     ParamDecl {
         doc: Some("What `segment` and `overlap` count in. `fraction` is a share of the frame."),
         show: WELCH,
@@ -156,13 +151,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("psd", "high", ParamSpec::Num { default: &[0.0], min: 0.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

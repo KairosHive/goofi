@@ -4,6 +4,9 @@
 use goofi_core::{axis_groups, resolve_axes, Data, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Reduce;
 
@@ -103,13 +106,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("reduce", "axes", ParamSpec::Str { default: "-1", options: &[], refresh: false })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

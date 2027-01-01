@@ -25,7 +25,8 @@ fn write_rust_node(dir: &Path, file: &str, value: &str) {
          #[derive(Default)]\nstruct Emit;\n\n\
          impl Node for Emit {{\n    \
          fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {{\n        \
-         let bytes = {value}f32.to_le_bytes().to_vec();\n        \
+         let value: f32 = {value};\n        \
+         let bytes = value.to_le_bytes().to_vec();\n        \
          o.set(\"out\", Data::array_f32(vec![1], bytes, Meta::new())?);\n        \
          Ok(())\n    }}\n}}\n\n\
          static OUTPUTS: &[OutputDecl] = &[OutputDecl {{ name: \"out\", kind: SlotType::Array }}];\n\
@@ -255,6 +256,25 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     g.until("the abort to be reported on the node", |g| g.error(crash).filter(|e| e.contains("exited")).map(drop));
     assert!(g.call("library list", j!({}))["types"].as_array().is_some(), "goofi answers after the child died");
     emits(&g, live, 3.0);
+}
+
+/// A Rust node takes a shared file of its folder as a module. The shared file is not a node, and
+/// a change to it alone builds the node again.
+#[test]
+fn a_rust_node_takes_a_shared_file_of_its_folder_and_builds_again_when_that_file_changes() {
+    let g = Goofi::new();
+    let dir = g.state.mount().join("nodes_signal");
+    write_rust_node(&dir, "Shared.rs", "level::LEVEL");
+    let node = std::fs::read_to_string(dir.join("Shared.rs")).unwrap();
+    std::fs::write(dir.join("Shared.rs"), format!("#[path = \"_level.rs\"]\nmod level;\n{node}")).unwrap();
+    std::fs::write(dir.join("_level.rs"), "pub const LEVEL: f32 = 2.0;\n").unwrap();
+    assert_eq!(rescan(&g)["added"], j!(["signal:Shared"]), "the `_` file is no type");
+    emits(&g, add_capped(&g, "Shared"), 2.0);
+
+    // The node file itself did not change: the shared file is part of what the build is keyed by.
+    std::fs::write(dir.join("_level.rs"), "pub const LEVEL: f32 = 3.0;\n").unwrap();
+    rescan(&g);
+    emits(&g, add_capped(&g, "Shared"), 3.0);
 }
 
 /// The private library: `$GOOFI_HOME/.goofi/custom/`, the one root goofi writes into. A node

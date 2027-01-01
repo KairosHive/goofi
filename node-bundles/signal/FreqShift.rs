@@ -4,19 +4,17 @@
 
 use goofi_core::{stream, Data, SlotType, Stream};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct FreqShift {
     past: Stream,
-    planner: FftPlanner<f32>,
+    planner: shared::Planner,
     /// Samples of this stream already sent, which is what the oscillator's phase counts.
     sent: u64,
-}
-
-impl Default for FreqShift {
-    fn default() -> FreqShift {
-        FreqShift { past: Stream::default(), planner: FftPlanner::new(), sent: 0 }
-    }
 }
 
 impl Node for FreqShift {
@@ -40,8 +38,8 @@ impl Node for FreqShift {
         let reach = n.next_power_of_two();
         let (shape, stitched, at) = self.past.push(a.shape(), dim, a.as_bytes(), reach);
         let total = shape[dim];
-        let forward = self.planner.plan_fft_forward(total);
-        let inverse = self.planner.plan_fft_inverse(total);
+        let forward = self.planner.0.plan_fft_forward(total);
+        let inverse = self.planner.0.plan_fft_inverse(total);
 
         // Where the frame's first sample sits in the stream, counted from the very first sample.
         let base = self.sent as f64;
@@ -110,13 +108,7 @@ static PARAMS: &[ParamDecl] = &[
     },
     ParamDecl { doc: Some("Forget the past and start the shift's own phase again."), ..ParamDecl::new("freq_shift", "reset", ParamSpec::Pulse) },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

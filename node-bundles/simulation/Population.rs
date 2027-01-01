@@ -1,9 +1,12 @@
 //! Population — the textbook ecology and epidemic models: predator and prey, an outbreak running
 //! its course, and a single population folding into chaos.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock};
+
+#[path = "_model.rs"]
+mod model;
 
 /// What each model tracks, and where it starts.
 fn start(model: &str) -> (&'static [&'static str], Vec<f64>) {
@@ -83,17 +86,11 @@ impl Node for Population {
             incubation: p.f64("population", "incubation").unwrap_or(0.2),
         };
         let dt = p.f64("sim", "dt").unwrap_or(0.01).max(1e-6);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(200.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 200.0) else { return Ok(()) };
         let rank = self.state.len();
-        let cols = if block { steps } else { 1 };
-        let mut values = vec![0f32; rank * cols];
-        for t in 0..steps {
+        let mut values = vec![0f32; rank * run.cols];
+        for t in 0..run.steps {
             if model == "ricker" {
                 let n = self.state[0];
                 self.state[0] = (n * (r.growth * (1.0 - n / r.capacity.max(1e-9))).exp()).clamp(0.0, 1.0e6);
@@ -107,22 +104,20 @@ impl Node for Population {
                 self.stale = true;
                 return Err(format!("{model} ran away — lower the rates or `sim.dt`").into());
             }
-            if block {
+            if run.block {
                 for (i, v) in self.state.iter().enumerate() {
-                    values[i * cols + t] = *v as f32;
+                    values[i * run.cols + t] = *v as f32;
                 }
             }
         }
-        if !block {
+        if !run.block {
             for (i, v) in self.state.iter().enumerate() {
                 values[i] = *v as f32;
             }
         }
 
         let coords: Vec<Coord> = names.iter().map(|n| Coord::Str((*n).into())).collect();
-        let shape = if block { vec![rank, cols] } else { vec![rank] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(coords)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
+        out.set("out", run.rows(&values, coords)?);
         Ok(())
     }
 
@@ -173,10 +168,7 @@ static PARAMS: &[ParamDecl] = &[
     },
     ParamDecl { doc: Some("Start the model over."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time, and the sample rate of an emitted block.", &[200.0], 10_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

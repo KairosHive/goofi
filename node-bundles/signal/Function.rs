@@ -3,6 +3,9 @@
 use goofi_core::{Data, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Function;
 
@@ -64,13 +67,7 @@ static PARAMS: &[ParamDecl] = &[ParamDecl {
     ),
     ..ParamDecl::new("function", "function", ParamSpec::Str { default: "abs", options: &[ "abs", "negate", "square", "sqrt", "log", "log2", "log10", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "tanh", "sign", "round", "floor", "ceil", ], refresh: false, })
 }];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

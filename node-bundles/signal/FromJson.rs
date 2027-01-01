@@ -5,6 +5,9 @@ use goofi_core::indexmap::IndexMap;
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct FromJson;
 
@@ -217,13 +220,7 @@ impl Node for FromJson {
     }
 }
 
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::String,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { kind: SlotType::String, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Table }];
 
 static MANIFEST: Manifest = Manifest {

@@ -4,6 +4,9 @@
 use goofi_core::{Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 /// A frame named by its sender's stamps: the run index and when that run ended.
 type Stamp = (Option<u64>, Option<f64>);
 
@@ -100,13 +103,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("common", "max_frequency", ParamSpec::Num { default: &[30.0], min: 0.1, max: 240.0, int: false, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: false,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, required: false, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {
