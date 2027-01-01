@@ -29,7 +29,8 @@ $env:UV_CACHE_DIR = "$work\cache"
 & $uv venv --python $psft "$work\expressions" 2>&1 | Out-String | Write-Host
 & $uv pip install --python "$work\expressions\Scripts\python.exe" 'numpy>=2,<3' 2>&1 | Select-Object -Last 3 | Out-String | Write-Host
 $reqs = Get-ChildItem node-bundles -Filter requirements.txt -Recurse -Depth 1 | ForEach-Object { '-r'; $_.FullName }
-& $uv pip install --python "$work\nodes\Scripts\python.exe" 'numpy>=2,<3' @reqs 2>&1 | Select-Object -Last 4 | Out-String | Write-Host
+& $uv pip install --python "$work\nodes\Scripts\python.exe" 'numpy>=2,<3' 2>&1 | Select-Object -Last 2 | Out-String | Write-Host
+& $uv pip install --python "$work\nodes\Scripts\python.exe" @reqs 2>&1 | Select-Object -Last 6 | Out-String | Write-Host
 & $uv python install 3.12.13 2>&1 | Out-String | Write-Host
 & $uv venv --managed-python --python 3.12.13 "$work\managedenv" 2>&1 | Out-String | Write-Host
 $managed = (Get-ChildItem "$work\managed" -Recurse -Filter python.exe | Select-Object -First 1).FullName
@@ -82,6 +83,10 @@ function Round([string]$label) {
     Try-Run "$label, uv's python" { & $managed -c "print('ok')" }
     Try-Run "$label, uv's environment python" { & "$work\managedenv\Scripts\python.exe" -c "print('ok')" }
     Try-Run "$label, rustc" { & $realrustc -vV }
+    Try-Run "$label, PowerShell language mode" { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode; [Environment]::GetEnvironmentVariable(\"Path\", \"User\").Length' }
+    Try-Run "$label, reg" { & reg.exe query 'HKCU\Environment' /v Path }
+    Try-Run "$label, Git Bash" { & 'C:\Program Files\Git\bin\bash.exe' -c 'uname -s; curl --version | head -1; tar --version | head -1; command -v reg setx cygpath' }
+    Try-Run "$label, curl and tar of Windows" { & "$env:SystemRoot\System32\curl.exe" --version; & "$env:SystemRoot\System32\tar.exe" --version }
     Start-Sleep -Seconds 3
     $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3076, 3077, 3091, 3092; StartTime = $t } -ErrorAction SilentlyContinue)
     Say "---- ${label}: $($found.Count) CodeIntegrity events ----"
