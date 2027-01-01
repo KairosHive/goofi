@@ -200,7 +200,8 @@ Hosted runners; each line was read in the job log.
 - macOS on Apple silicon: the distribution signed ad hoc with the hardened runtime passes
   `tests/dist.sh`, with a node built and opened on the machine (four runs).
 - The release workflow, run from a branch with no tag: it builds the release profile, signs,
-  and passes its gates on the three systems; the publish job is skipped.
+  and passes its gates on the three systems; the publish job is skipped. In the form that a
+  tag publishes, with no signature, it passes `tests/dist.sh` on the three systems (one run).
 
 ## Not verified
 

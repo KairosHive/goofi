@@ -8,7 +8,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: ['claude/happy-ride-ve18ti']
   workflow_dispatch:
 
 defaults:
@@ -36,7 +35,7 @@ jobs:
       - name: The signing identity
         run: |
           case $RUNNER_OS-$GITHUB_REF_TYPE in
-              Linux-* | *-tag | *-branch) ;;
+              Linux-* | *-tag) ;;
               Windows-*)
                   identity=$(powershell -NoProfile -Command '(New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=goofi-test" -CertStoreLocation Cert:\CurrentUser\My).Thumbprint' | tr -d '\r\n')
                   kit=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | tail -1) && cygpath -w "$kit" >> "$GITHUB_PATH"
