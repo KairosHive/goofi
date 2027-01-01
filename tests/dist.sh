@@ -21,15 +21,19 @@ case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin system=/usr/bin:/bin ;;
     *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows system=/usr/bin:/bin:$path:/c/Windows/System32/WindowsPowerShell/v1.0 from=file:///$(cygpath -am "$1") ;;
 esac
+# The place of the program, which is not the installer's default: the installer finds it again
+# only by what it put on the PATH of new terminals. And a start file of the user, with a byte
+# that is no text: the installer leaves it whole.
+place=$home/programs/goofi
+printf 'export MINE="\351"\n' > "$home/.profile" && cp "$home/.profile" "$home/mine"
 # The home goes at the end, and the goofi of the gate before it: on Windows the PATH of the
 # user names it. The distribution is read-only during the starts, and a removal needs it
 # writable: an early end gives that back.
-trap '[ ! -d "$home/.local/share/goofi" ] || { chmod -R u+w "$home/.local/share/goofi"; uninstall=--uninstall; install > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
+trap '[ ! -d "$place" ] || { chmod -R u+w "$place"; uninstall=--uninstall; install GOOFI_INSTALL="$place" > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
 
 # The installer, in the home of the gate and on a PATH with no goofi of this machine. The first
-# call names the place. A call after it finds that goofi as a user's second call does: by what
-# the first put on the PATH of new terminals. The shell is one with no file of its own here,
-# so the profile alone takes the PATH.
+# call names the place. A call after it finds that goofi as a user's second call does. The
+# shell is one with no file of its own here, so the profile alone takes the PATH.
 install() {
     env -u GOOFI_HOME -u GOOFI_INSTALL -u ZDOTDIR PATH="$system" HOME="$home" SHELL=/bin/sh GOOFI_FROM="$from" "$@" sh "$(dirname "$0")/../install.sh" -y $uninstall
 }
@@ -49,9 +53,9 @@ left() {
     esac
 }
 uninstall=
-install GOOFI_INSTALL="$home/.local/share/goofi"
-dist=$(cd "$home/.local/share/goofi" && pwd -P)
-if [ "$(found)" != "$dist" ] && [ "$(found)" != "$home/.local/share/goofi" ]; then
+install GOOFI_INSTALL="$place"
+dist=$(cd "$place" && pwd -P)
+if [ "$(found)" != "$dist" ] && [ "$(found)" != "$place" ]; then
     echo "dist: a new terminal does not find goofi in $dist, but in: $(found)"
     exit 1
 fi
@@ -155,7 +159,7 @@ if [ "${lib#*"$dist"/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
 fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$place" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
 # builds of the user's nodes alone. A start writes nothing beside a shipped node file.
@@ -186,9 +190,9 @@ fi
 # The installer removes goofi: the program, its place on PATH and what goofi made in the home
 # that the variable names. The user's files there stay, and so does the home of before.
 uninstall=--uninstall && install GOOFI_HOME="$other"
-if [ -e "$dist" ] || [ -n "$(left)" ] || [ -e "$other/runtime" ] || [ ! -f "$other/custom/PluginNumber.rs" ] || [ ! -d "$home/.goofi/runtime" ]; then
-    echo "dist: the installer did not remove goofi, or removed files of the user: on PATH '$(left)'"
-    ls -A "$home" "$other" "$home/.local/share"
+if [ -e "$dist" ] || [ -n "$(left)" ] || [ -e "$other/runtime" ] || [ ! -f "$other/custom/PluginNumber.rs" ] || [ ! -d "$home/.goofi/runtime" ] || ! cmp -s "$home/.profile" "$home/mine"; then
+    echo "dist: the installer did not remove goofi, or removed or changed files of the user: on PATH '$(left)'"
+    ls -A "$home" "$other" "$home/programs"
     exit 1
 fi
 echo "dist: passed"

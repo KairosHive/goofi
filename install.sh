@@ -39,24 +39,35 @@ ask() {
 # The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
 # directory that an `add` put there (`find`). Windows keeps the PATH of a user in the registry:
 # PowerShell changes the value there as it is spelled, and a variable that it removes tells
-# the programs that run. Elsewhere it is one line at the end of the files that a shell of this
-# user reads at its start: the profile, the files of bash and zsh that exist, and the file of
-# zsh where that is the shell. No file is written anew and none is removed; one that cannot be
-# written is named, with the line.
+# the programs that run. Elsewhere it is one line in the files that a shell of this user reads
+# at its start: the profile, the files of bash and zsh that exist, and the file of zsh where
+# that is the shell. An `add` puts the line at the end of a file, and a `remove` writes the
+# file again without it, byte for byte. No file is removed. What cannot be written is named,
+# with what to write.
 on_path() {
     case $(uname -s) in
         MINGW* | MSYS*)
+            dir=$(cygpath -w "${root:-/}")
+            # Each line is a command of its own: one that fails does not stop the next, so the
+            # lines that matter end the run themselves.
             entry=$(
-                GOOFI_PATH_DO=$1 GOOFI_PATH_DIR=$(cygpath -w "${root:-/}") powershell.exe -NoProfile -Command - << 'POWERSHELL' | tr -d '\r'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
+                GOOFI_PATH_DO=$1 GOOFI_PATH_DIR=$dir powershell.exe -NoProfile -Command - << 'POWERSHELL'
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+if (-not $key) { exit 1 }
 $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
 $held = @(([string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })
 $kept = @($held | Where-Object { $_ -ne $env:GOOFI_PATH_DIR })
 if ($env:GOOFI_PATH_DO -eq 'add') { $kept = @($env:GOOFI_PATH_DIR) + $kept }
-if ($env:GOOFI_PATH_DO -eq 'find') { $held | Where-Object { Test-Path (Join-Path ([Environment]::ExpandEnvironmentVariables($_)) 'toolchain') } | Select-Object -First 1 } elseif (($kept -join ';') -ne ($held -join ';')) { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') }
+$goofi = $held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Where-Object { Test-Path -LiteralPath ($_ + '\toolchain') } | Select-Object -First 1
+if ($env:GOOFI_PATH_DO -eq 'find') { if ($goofi) { $text = [Text.Encoding]::UTF8.GetBytes([string]$goofi); [Console]::OpenStandardOutput().Write($text, 0, $text.Length) } } elseif (($kept -join ';') -ne ($held -join ';')) { try { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') } catch { exit 1 } }
 POWERSHELL
-            ) || fail "could not read or write the PATH of your user in the registry"
+            ) || {
+                case $1 in
+                    add) note "could not write the PATH of your user: add this directory to it: $dir" ;;
+                    remove) note "could not write the PATH of your user: remove this directory from it: $dir" ;;
+                esac
+                return 0
+            }
             [ "$1" != find ] || [ -z "$entry" ] || cygpath -u "$entry"
             ;;
         *)
@@ -68,12 +79,15 @@ POWERSHELL
             zsh=${ZDOTDIR:-$HOME}/.zshrc
             for file in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$zsh"; do
                 [ -f "$file" ] || [ "$file" = "$HOME/.profile" ] || { [ "$file" = "$zsh" ] && [ "$(basename "${SHELL-}")" = zsh ]; } || continue
-                # By bytes: a line that is not text of this locale stays as it is.
-                if LC_ALL=C grep -qxF "$line" "$file" 2> /dev/null; then
+                # By bytes, and as text whatever the file holds: every other line stays as it is.
+                if LC_ALL=C grep -aqxF "$line" "$file" 2> /dev/null; then
                     [ "$1" != add ] || continue
-                    kept=$(LC_ALL=C grep -vxF "$line" "$file" || :)
-                    (exec 2> /dev/null && printf '%s' "${kept:+$kept
-}" > "$file") || note "could not write $(shown "$file"): remove this line from it: $line"
+                    rest=$(mktemp)
+                    # Through the file, which can be a link to where the user keeps it. grep
+                    # answers 1 when no other line is left.
+                    { LC_ALL=C grep -avxF "$line" "$file" > "$rest" || [ $? = 1 ]; } && (exec 2> /dev/null && cat "$rest" > "$file") \
+                        || note "could not write $(shown "$file"): remove this line from it: $line"
+                    rm -f "$rest"
                 elif [ "$1" = add ]; then
                     # After a line break, which a file can lack at its end.
                     (exec 2> /dev/null && { [ -z "$(tail -c 1 "$file")" ] || echo; echo "$line"; } >> "$file") || note "could not write $(shown "$file"): add this line to it: $line"
@@ -132,10 +146,12 @@ main() {
     banner
 
     [ -n "$yes" ] || (: < /dev/tty) 2> /dev/null || fail "no terminal to ask at: run it with -y to take the plan as shown"
-    # The goofi that is installed: where the variable says, else the one that PATH finds, else
-    # the one that this script put on the PATH of new terminals, else one in the default place.
-    # A goofi is a directory that holds its toolchain: the rule of the program itself.
+    # The goofi that is installed, `found`: the one that PATH finds, else the one that this
+    # script put on the PATH of new terminals, else one in the default place. A goofi is a
+    # directory that holds its toolchain: the rule of the program itself. The plan is for the
+    # place that the variable names, else for that goofi, else for the default place.
     found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=$(on_path find)
+    [ -n "$found" ] || [ ! -d "$HOME/.local/share/goofi/toolchain" ] || found=$HOME/.local/share/goofi
     root=${GOOFI_INSTALL:-${found:-$HOME/.local/share/goofi}} home=${GOOFI_HOME:-$HOME/.goofi}
     place
     if [ -n "$uninstall" ]; then remove; else plan; fi
