@@ -179,7 +179,7 @@ fn tick(state: &AppState, last: &mut Option<Stamp>) {
         return;
     }
     let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    // `goofi_home` names the `.goofi` this session ran under: a crash is recovered by THAT home's
+    // `goofi_home` names the home this session ran under: a crash is recovered by THAT home's
     // next boot, and a boot under another leaves it be.
     let sidecar = json!({ "home": state.save_path(), "at": at, "goofi_home": goofi_home() });
     // The manifest is what makes the directory an autosave, so it comes last: a boot that finds
@@ -240,7 +240,7 @@ fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(from).map_err(|e| format!("{}: {e}", from.display()))
 }
 
-/// This process's `.goofi`, as the sidecar spells it.
+/// This process's home, as the sidecar spells it.
 fn goofi_home() -> String {
     goofi_core::path::to_slash(&goofi_supervisor::layout::home())
 }

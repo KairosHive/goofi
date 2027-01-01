@@ -147,9 +147,12 @@ fn signed(out: &Path, sign: &[String]) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     let wheels = layout::Dist::at(out).wheels();
     let unpacked = out.with_extension("wheels");
-    // A wheel names the hash of each file, so `wheel` unpacks it and packs it again.
-    for wheel in std::fs::read_dir(&wheels).map_err(io)?.flatten().map(|e| e.path()) {
-        run(python::uv(["tool", "run", "wheel", "unpack", "-d"]).arg(&unpacked).arg(&wheel), "unpack a wheel")?;
+    // A wheel names the hash of each file, so `wheel` unpacks it and packs it again. Each in a
+    // directory of its own: `wheel` names the tree by the package and its version, which the
+    // numpy of two interpreters share.
+    let held: Vec<PathBuf> = std::fs::read_dir(&wheels).map_err(io)?.flatten().map(|e| e.path()).collect();
+    for (index, wheel) in held.iter().enumerate() {
+        run(python::uv(["tool", "run", "wheel", "unpack", "-d"]).arg(unpacked.join(index.to_string())).arg(wheel), "unpack a wheel")?;
     }
     let mut files = Vec::new();
     code(out, &mut files);
@@ -157,7 +160,8 @@ fn signed(out: &Path, sign: &[String]) -> Result<(), String> {
     for files in files.chunks(40) {
         run(Command::new(&sign[0]).args(&sign[1..]).args(files), "sign the code")?;
     }
-    for tree in std::fs::read_dir(&unpacked).map_err(io)?.flatten().map(|e| e.path()) {
+    let trees = std::fs::read_dir(&unpacked).map_err(io)?.flatten().flat_map(|own| std::fs::read_dir(own.path()).into_iter().flatten().flatten());
+    for tree in trees.map(|e| e.path()) {
         run(python::uv(["tool", "run", "wheel", "pack", "-d"]).arg(&wheels).arg(&tree), "pack a wheel")?;
     }
     std::fs::remove_dir_all(&unpacked).map_err(io)

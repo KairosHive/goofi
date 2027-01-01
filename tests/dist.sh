@@ -16,30 +16,40 @@ set -euo pipefail
 from=file://$(cd "$1" && pwd -P)
 home=$(mktemp -d)
 # A decoy records its call and fails. Windows starts no script by a bare name: there the tools
-# are only absent.
+# are only absent. `system` is the PATH of the installer: the shell's tools, and no goofi.
 case "$(uname -s)" in
-    Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
-    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -am "$1") ;;
+    Darwin | Linux) path=$home/decoy:/usr/bin:/bin system=/usr/bin:/bin ;;
+    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows system=/usr/bin:/bin:$path:/c/Windows/System32/WindowsPowerShell/v1.0 from=file:///$(cygpath -am "$1") ;;
 esac
-# The home goes at the end. The distribution is read-only during the starts, and a removal
-# needs it writable: an early end gives that back.
-trap '[ ! -d "$home/.local/share/goofi" ] || chmod -R u+w "$home/.local/share/goofi"; rm -rf "$home"' EXIT
+# The home goes at the end, and the goofi of the gate before it: on Windows the PATH of the
+# user names it. The distribution is read-only during the starts, and a removal needs it
+# writable: an early end gives that back.
+trap '[ ! -d "$home/.local/share/goofi" ] || { chmod -R u+w "$home/.local/share/goofi"; uninstall=--uninstall; install > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
 
-# Its place is named: the installer would else update a goofi that this machine's PATH holds.
-# The shell is one with no file of its own here, so the profile alone takes the PATH.
+# The installer, in the home of the gate and on a PATH with no goofi of this machine. The first
+# call names the place. A call after it finds that goofi as a user's second call does: by what
+# the first put on the PATH of new terminals. The shell is one with no file of its own here,
+# so the profile alone takes the PATH.
 install() {
-    env -u GOOFI_HOME -u ZDOTDIR HOME="$home" SHELL=/bin/sh GOOFI_INSTALL="$home/.local/share/goofi" GOOFI_FROM="$from" "$@" sh "$(dirname "$0")/../install.sh" -y $uninstall
+    env -u GOOFI_HOME -u GOOFI_INSTALL -u ZDOTDIR PATH="$system" HOME="$home" SHELL=/bin/sh GOOFI_FROM="$from" "$@" sh "$(dirname "$0")/../install.sh" -y $uninstall
 }
 # The directory that a new terminal of this home finds goofi in: Windows keeps the PATH of the
 # user in the registry, and a login shell reads the profile elsewhere.
 found() {
     case "$(uname -s)" in
-        Darwin | Linux) HOME="$home" sh -l -c 'command -v goofi' 2> /dev/null | sed 's|/goofi$||' ;;
+        Darwin | Linux) env -i HOME="$home" PATH="$system" sh -l -c 'command -v goofi' 2> /dev/null | sed 's|/goofi$||' ;;
         *) reg query 'HKCU\Environment' //v Path | tr -d '\r' | tr ';' '\n' | grep -iF "$(cygpath -w "$home")" | sed 's/^ *Path *REG_[A-Z_]* *//' | cygpath -m -f - ;;
     esac
 }
+# What a removal left of that: the line in a start file, the entry in the registry.
+left() {
+    case "$(uname -s)" in
+        Darwin | Linux) grep -s '# goofi$' "$home/.profile" "$home/.bashrc" "$home/.zshrc" || : ;;
+        *) found ;;
+    esac
+}
 uninstall=
-install
+install GOOFI_INSTALL="$home/.local/share/goofi"
 dist=$(cd "$home/.local/share/goofi" && pwd -P)
 if [ "$(found)" != "$dist" ] && [ "$(found)" != "$home/.local/share/goofi" ]; then
     echo "dist: a new terminal does not find goofi in $dist, but in: $(found)"
@@ -176,8 +186,8 @@ fi
 # The installer removes goofi: the program, its place on PATH and what goofi made in the home
 # that the variable names. The user's files there stay, and so does the home of before.
 uninstall=--uninstall && install GOOFI_HOME="$other"
-if [ -e "$dist" ] || [ -n "$(found)" ] || [ -e "$other/runtime" ] || [ ! -f "$other/custom/PluginNumber.rs" ] || [ ! -d "$home/.goofi/runtime" ]; then
-    echo "dist: the installer did not remove goofi, or removed files of the user: found '$(found)'"
+if [ -e "$dist" ] || [ -n "$(left)" ] || [ -e "$other/runtime" ] || [ ! -f "$other/custom/PluginNumber.rs" ] || [ ! -d "$home/.goofi/runtime" ]; then
+    echo "dist: the installer did not remove goofi, or removed files of the user: on PATH '$(left)'"
     ls -A "$home" "$other" "$home/.local/share"
     exit 1
 fi

@@ -19,7 +19,7 @@ pub use data::array;
 
 use pyo3::prelude::*;
 
-/// goofi's home, `.goofi`: where a node keeps what the user keeps (models, data).
+/// goofi's home: where a node keeps what the user keeps (models, data).
 #[pyfunction]
 fn home() -> String {
     goofi_supervisor::layout::home().to_string_lossy().into_owned()

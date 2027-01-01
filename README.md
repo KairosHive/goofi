@@ -87,7 +87,8 @@ another home than `~/.goofi`, for the installer and for goofi itself. The progra
 holds goofi, the node bundles with their Rust nodes built,
 the Rust compiler for your nodes and uv, and goofi never writes into it. A start makes what
 it needs in its home, and makes it again if you delete it. The first start fetches the
-two Python interpreters and numpy for that, so it needs the network; a start after it needs
+two Python interpreters and numpy for that (on Windows numpy comes with the program), so it
+needs the network; a start after it needs
 none. Python packages of the node bundles come from the network too, after you approve in the
 terminal; without them goofi starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
 goofi owns two Python environments: `expressions` for param expressions, and `nodes`, where

@@ -262,7 +262,7 @@ pub static SYSTEM_VARIABLES: &[VariableDef] = &[
     VariableDef {
         name: "system.goofi_home",
         value: || Data::text(crate::path::to_slash(&goofi_supervisor::layout::home())),
-        doc: "The .goofi folder, where goofi keeps its own files. The machine says where it is.",
+        doc: "goofi's home, where goofi keeps its own files. The machine says where it is.",
         ephemeral: true,
     },
     VariableDef {

@@ -1,12 +1,12 @@
 # The gate of goofi under Smart App Control, on a Windows machine that is thrown away: it deploys
-# a policy, as an administrator. The release files in `-Files` were signed by the certificate
-# `CN=goofi-test` of this user's store. The policy is the example of Smart App Control that
-# Windows has, enforced, with no answer from Microsoft's cloud. It trusts that certificate in the
-# place of the publisher's, and the certificates on the Pythons that this checkout's build
-# fetched: Smart App Control itself trusts their maker. Under it, `-Unsigned` (the program as
-# the build left it) must not start. goofi starts in a new home: it fetches its Pythons, makes
-# its environments, builds a Rust node that the user wrote and loads a Python node. It then
-# starts four more times, each after a change of the Rust node. Windows must block no file.
+# a policy, as an administrator. The release files in `-Files` are signed. The policy is the
+# example of Smart App Control that Windows has, enforced, with no answer from Microsoft's
+# cloud. It trusts the certificate on the program, and the certificates on the Pythons that
+# this checkout's build fetched: Smart App Control itself trusts their maker. Under it,
+# `-Unsigned` (the program as the build left it) must not start, and Windows must record that
+# it blocked it. goofi starts in a new home: it fetches its Pythons, makes its environments,
+# builds a Rust node that the user wrote and loads a Python node. It then starts four more
+# times, each after a change of the Rust node. Windows must block no other file of the gate.
 #
 #   powershell -File tests/sac.ps1 -Files <dir> -Unsigned <goofi.exe>
 param([Parameter(Mandatory = $true)][string]$Files, [Parameter(Mandatory = $true)][string]$Unsigned)
@@ -35,14 +35,26 @@ class PolicyPython(goofi.SignalNode):
 $env:PATH = "$env:windir\System32;$env:windir"
 $env:GOOFI_BOOT_ONLY = 1
 
-# One start of `$program`, its output in the log: whether it ended well.
-function Boot([string]$program) {
-    cmd /c "`"$program`" --headless > `"$log`" 2>&1 < nul"
+# One run of `$program`, a start of goofi unless `$asked` says otherwise, its output in the
+# log: whether it ended well.
+function Boot([string]$program, [string]$asked = '--headless') {
+    cmd /c "`"$program`" $asked > `"$log`" 2>&1 < nul"
     $LASTEXITCODE -eq 0
 }
 function Stop-Gate([string]$why) {
     if (Test-Path $log) { Get-Content $log }
     throw "sac: $why"
+}
+# What `$body` answers, asked until it answers, for a minute at most.
+function Wait-For([scriptblock]$body) {
+    $until = (Get-Date).AddMinutes(1)
+    do { $answer = & $body; if ($answer) { return $answer }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $until)
+}
+# The files of the gate that Windows blocked since `$from`, as it records them.
+function Blocked([datetime]$from) {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $from } -ErrorAction SilentlyContinue | ForEach-Object {
+        (([xml]$_.ToXml()).Event.EventData.Data | Where-Object Name -eq 'File Name').'#text'
+    } | Where-Object { $_ -like "*$($work.Substring(2))\*" }
 }
 
 Copy-Item "$env:windir\schemas\CodeIntegrity\ExamplePolicies\SmartAppControl.xml" $policy
@@ -53,8 +65,10 @@ $rules.Save($policy)
 # An unsigned policy, which takes effect with no restart, and which rules no script.
 6, 16, 11 | ForEach-Object { Set-RuleOption -FilePath $policy -Option $_ }
 Set-CIPolicyIdInfo -FilePath $policy -PolicyName 'goofi-sac' -ResetPolicyID | Out-Null
+$publisher = (Get-AuthenticodeSignature "$root\goofi.exe").SignerCertificate
+if (-not $publisher) { Stop-Gate 'the program of the release files carries no signature' }
 $pythons = Get-ChildItem "$PSScriptRoot\..\target\goofi-runtime\python" -Recurse -Include *.exe, *.dll, *.pyd | ForEach-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate }
-$trusted = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=goofi-test') + @($pythons | Where-Object { $_ } | Sort-Object Thumbprint -Unique)
+$trusted = @($publisher) + @($pythons | Where-Object { $_ } | Sort-Object Thumbprint -Unique)
 foreach ($certificate in $trusted) {
     Export-Certificate -Cert $certificate -FilePath "$work\$($certificate.Thumbprint).cer" | Out-Null
     Add-SignerRule -FilePath $policy -CertificatePath "$work\$($certificate.Thumbprint).cer" -User
@@ -63,10 +77,13 @@ foreach ($certificate in $trusted) {
 $id = ([xml](Get-Content $policy)).SiPolicy.PolicyID
 ConvertFrom-CIPolicy -XmlFilePath $policy -BinaryFilePath "$work\$id.cip" | Out-Null
 try {
-    citool.exe --update-policy "$work\$id.cip" -json
-    Start-Sleep -Seconds 3
     $since = Get-Date
-    if (Boot "$root\goofi-unsigned.exe") { Stop-Gate 'the policy let the unsigned program start: it rules nothing' }
+    citool.exe --update-policy "$work\$id.cip" -json
+    # The policy rules from the moment that the unsigned program does not run (asked for its
+    # help, which changes nothing), and the refusal is the policy's when Windows records the block.
+    $unsigned = { Blocked $args[0] | Where-Object { $_ -like '*\goofi-unsigned.exe' } }
+    if (-not (Wait-For { -not (Boot "$root\goofi-unsigned.exe" 'help') })) { Stop-Gate 'the policy let the unsigned program run: it rules nothing' }
+    if (-not (Wait-For { & $unsigned $since })) { Stop-Gate 'the unsigned program did not start, and Windows recorded no block of it' }
     'sac: the policy refuses the unsigned program'
     foreach ($start in 1..5) {
         Add-Content "$custom\PluginNumber.rs" "// start $start"
@@ -90,10 +107,10 @@ try {
         & (Get-Item "$env:GOOFI_HOME\runtime\*\python\$($environment[0])\Scripts\python.exe").FullName -c $environment[1]
         if ($LASTEXITCODE -ne 0) { Stop-Gate "the environment $($environment[0]) did not run '$($environment[1])'" }
     }
-    Start-Sleep -Seconds 3
-    $blocked = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $since } -ErrorAction SilentlyContinue | ForEach-Object {
-        (([xml]$_.ToXml()).Event.EventData.Data | Where-Object Name -eq 'File Name').'#text'
-    } | Where-Object { $_ -notlike '*\goofi-unsigned.exe' } | Sort-Object -Unique
+    # A last refusal marks the end: what Windows recorded before it is all there when it is.
+    $end = Get-Date
+    if ((Boot "$root\goofi-unsigned.exe" 'help') -or -not (Wait-For { & $unsigned $end })) { Stop-Gate 'the policy did not refuse the unsigned program at the end' }
+    $blocked = Blocked $since | Where-Object { $_ -notlike '*\goofi-unsigned.exe' } | Sort-Object -Unique
     if ($blocked) { Stop-Gate "Windows blocked: $($blocked -join '; ')" }
     'sac: passed'
 } finally {

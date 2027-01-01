@@ -33,7 +33,8 @@ fn foundation(pin: &str) -> Result<Option<PathBuf>, String> {
     if !install.join("python.exe").is_file() {
         progress::report(format!("Fetching Python {pin}"));
         let io = |e: std::io::Error| format!("{}: {e}", install.display());
-        let _ = std::fs::remove_dir_all(&unpacked);
+        // What a fetch before this one left, and an install that lost its interpreter.
+        let _ = (std::fs::remove_dir_all(&unpacked), std::fs::remove_dir_all(&install));
         std::fs::create_dir_all(&unpacked).map_err(io)?;
         let (package, version) = pin.strip_suffix('t').map_or(("python", pin), |version| ("python-freethreaded", version));
         let url = format!("https://api.nuget.org/v3-flatcontainer/{package}/{version}/{package}.{version}.nupkg");
@@ -114,8 +115,8 @@ pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
 /// interpreter, with what it is made to hold. That is numpy for the expressions, and for the
 /// nodes the goofi wheel, a distribution's own or built from the checkout. One that goofi made
 /// is made again when its interpreter is gone or is not the pinned one; what goofi did not make
-/// stays, and two environments at one place are refused. uv fetches the interpreter and the
-/// packages, so the making needs the network. Answers the interpreter.
+/// stays, and two environments at one place are refused. The interpreter is fetched, and the
+/// packages that no distribution holds, so the making needs the network. Answers the interpreter.
 pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
     let (runtime, pin) = (layout::runtime(), pin(env));
     let venv = runtime.python(env);

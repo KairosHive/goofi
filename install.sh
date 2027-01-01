@@ -36,48 +36,48 @@ ask() {
     case ${answer:=$2} in "~" | "~/"*) answer=$HOME${answer#"~"} ;; esac
 }
 
-# The PATH of a user of Windows, which every new terminal reads in the registry: its kind, `=`
-# and its entries.
-registry() {
-    reg query 'HKCU\Environment' //v Path 2> /dev/null | tr -d '\r' | sed -n 's/^ *[Pp][Aa][Tt][Hh] *\(REG_[A-Z_]*\) */\1=/p'
-}
-
 # The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
-# directory that an `add` put there (`find`). On Windows a variable that is set and removed
-# tells the programs that run. Elsewhere it is one line in the files that a shell of this user
-# reads at its start: the profile, the files of bash and zsh that exist, and the file of zsh
-# where that is the shell.
+# directory that an `add` put there (`find`). Windows keeps the PATH of a user in the registry:
+# PowerShell changes the value there as it is spelled, and a variable that it removes tells
+# the programs that run. Elsewhere it is one line at the end of the files that a shell of this
+# user reads at its start: the profile, the files of bash and zsh that exist, and the file of
+# zsh where that is the shell. No file is written anew and none is removed; one that cannot be
+# written is named, with the line.
 on_path() {
-    case $1:$(uname -s) in
-        find:MINGW* | find:MSYS*)
-            registry | sed 's/^[A-Z_]*=//' | tr ';' '\n' | while IFS= read -r entry; do
-                [ -z "$entry" ] || [ ! -d "$(cygpath -u "$entry")/toolchain" ] || cygpath -u "$entry"
-            done | head -n 1
-            ;;
-        find:*) sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1 ;;
-        *:MINGW* | *:MSYS*)
-            dir=$(cygpath -w "$root") held=$(registry) entries=
-            set -f && IFS=';'
-            for entry in ${held#*=}; do [ -z "$entry" ] || [ "$entry" = "$dir" ] || entries="$entries;$entry"; done
-            set +f && unset IFS
-            [ "$1" = remove ] || entries=";$dir$entries"
-            kind=${held%%=*}
-            [ "${held#*=}" = "${entries#;}" ] || {
-                reg add 'HKCU\Environment' //v Path //t "${kind:-REG_EXPAND_SZ}" //d "${entries#;}" //f > /dev/null
-                setx GOOFI_PATH_CHANGED 1 > /dev/null && reg delete 'HKCU\Environment' //v GOOFI_PATH_CHANGED //f > /dev/null
-            }
+    case $(uname -s) in
+        MINGW* | MSYS*)
+            entry=$(
+                GOOFI_PATH_DO=$1 GOOFI_PATH_DIR=$(cygpath -w "${root:-/}") powershell.exe -NoProfile -Command - << 'POWERSHELL' | tr -d '\r'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
+$held = @(([string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })
+$kept = @($held | Where-Object { $_ -ne $env:GOOFI_PATH_DIR })
+if ($env:GOOFI_PATH_DO -eq 'add') { $kept = @($env:GOOFI_PATH_DIR) + $kept }
+if ($env:GOOFI_PATH_DO -eq 'find') { $held | Where-Object { Test-Path (Join-Path ([Environment]::ExpandEnvironmentVariables($_)) 'toolchain') } | Select-Object -First 1 } elseif (($kept -join ';') -ne ($held -join ';')) { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') }
+POWERSHELL
+            ) || fail "could not read or write the PATH of your user in the registry"
+            [ "$1" != find ] || [ -z "$entry" ] || cygpath -u "$entry"
             ;;
         *)
+            if [ "$1" = find ]; then
+                sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1
+                return
+            fi
             line="case \":\$PATH:\" in *\":$root:\"*) ;; *) export PATH=\"$root:\$PATH\" ;; esac # goofi"
             zsh=${ZDOTDIR:-$HOME}/.zshrc
             for file in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$zsh"; do
                 [ -f "$file" ] || [ "$file" = "$HOME/.profile" ] || { [ "$file" = "$zsh" ] && [ "$(basename "${SHELL-}")" = zsh ]; } || continue
-                kept=$(grep -vxF "$line" "$file" 2> /dev/null || :)
-                [ "$1" = remove ] || kept="${kept:+$kept
-}$line"
-                # Written through the file, which can be a link to where the user keeps it. A
-                # file that held this line alone goes.
-                [ "$kept" = "$(cat "$file" 2> /dev/null)" ] || { [ -n "$kept" ] && printf '%s\n' "$kept" > "$file" || rm -f "$file"; }
+                # By bytes: a line that is not text of this locale stays as it is.
+                if LC_ALL=C grep -qxF "$line" "$file" 2> /dev/null; then
+                    [ "$1" != add ] || continue
+                    kept=$(LC_ALL=C grep -vxF "$line" "$file" || :)
+                    (exec 2> /dev/null && printf '%s' "${kept:+$kept
+}" > "$file") || note "could not write $(shown "$file"): remove this line from it: $line"
+                elif [ "$1" = add ]; then
+                    # After a line break, which a file can lack at its end.
+                    (exec 2> /dev/null && { [ -z "$(tail -c 1 "$file")" ] || echo; echo "$line"; } >> "$file") || note "could not write $(shown "$file"): add this line to it: $line"
+                fi
             done
             ;;
     esac
@@ -137,10 +137,16 @@ main() {
     # A goofi is a directory that holds its toolchain: the rule of the program itself.
     found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=$(on_path find)
     root=${GOOFI_INSTALL:-${found:-$HOME/.local/share/goofi}} home=${GOOFI_HOME:-$HOME/.goofi}
+    place
+    if [ -n "$uninstall" ]; then remove; else plan; fi
+}
+
+# `root` and `home` as the rest reads them: `root` from the root of the system, neither with a
+# slash at its end, and `old`, the version of the goofi in `root` where it holds one.
+place() {
     root=${root%/} home=${home%/}
+    case $root in /* | [A-Za-z]:*) ;; *) root=$PWD/$root ;; esac
     old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
-    [ -n "$uninstall" ] || plan
-    [ -z "$uninstall" ] || remove
 }
 
 # Show what an install or an update does, and ask. The answer is to install, to remove or to stop.
@@ -167,13 +173,20 @@ plan() {
         ask "  Your choice [$default]: " "$default"
         case $answer:$second in
             1:*) break ;;
-            2:Uninstall) say && remove && return ;;
-            2:*) ask "    The directory of the program [$(shown "$root")]: " "$root" && root=${answer%/} && say ;;
+            2:Uninstall)
+                say
+                remove
+                return
+                ;;
+            2:*)
+                ask "    The directory of the program [$(shown "$root")]: " "$root"
+                root=$answer
+                place
+                say
+                ;;
             *) say "  Nothing changed." && exit 0 ;;
         esac
-        old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
     done
-    case $root in /* | [A-Za-z]:*) ;; *) root=$PWD/$root ;; esac
     # Nothing that this installer did not make is replaced. The directory is written into a
     # shell's file and into PATH.
     case $root in *[\"\`\$\\\;]* | /*:*) fail "write the directory with no quote, dollar, semicolon, colon or backslash (on Windows, with /): $root" ;; esac
@@ -198,22 +211,37 @@ plan() {
 }
 
 # Remove goofi: the program, its place on PATH, and what goofi made in its home. The files of
-# the user stay, unless the user says otherwise at the terminal.
+# the user stay, unless the user says otherwise at the terminal. With no goofi in `root` it
+# removes what one left, but not while another goofi is installed: the home is that one's.
 remove() {
     made=$home/runtime
-    [ -n "$old" ] || [ -d "$made" ] || [ -n "$found" ] || { say "  No goofi is installed in $(shown "$root")." && exit 0; }
+    if [ -z "$old" ] && { [ "${found:-$root}" != "$root" ] || { [ -z "$found" ] && [ ! -d "$made" ]; }; }; then
+        say "  No goofi is installed in $(shown "$root")."
+        exit 0
+    fi
     say "  Remove goofi${old:+ $old}"
     [ -z "$old" ] || note "the program   $(shown "$root"), and its place on PATH"
     note "what goofi made in its home   $(shown "$made")"
     note "stop goofi first, if it runs"
-    all=n
-    # Never a directory that holds the user's own home, whatever the variable names.
-    case $HOME/ in "$home"/*) ;; *) ask "  Remove your files in $(shown "$home") too: your nodes, recordings and settings? [y/N]: " n && all=$answer ;; esac
-    [ -z "$old" ] || rm -rf "$root" || fail "could not remove $root: stop the goofi that runs from it"
+    # Never a directory that holds the user's own home, however the variable spells it.
+    all=n real=$(cd "$home" 2> /dev/null && pwd -P) || real=
+    case $(cd "$HOME" && pwd -P)/ in
+        "$real"/*) ;;
+        *)
+            ask "  Remove your files in $(shown "$home") too: your nodes, recordings and settings? [y/N]: " n
+            all=$answer
+            ;;
+    esac
+    # Moved first, and whole: Windows refuses that for a goofi that runs, and nothing is removed.
+    if [ -n "$old" ]; then
+        [ ! -e "$root.old" ] || fail "$root.old exists: remove it"
+        mv "$root" "$root.old" || fail "could not remove $root: stop the goofi that runs from it"
+        rm -rf "$root.old"
+    fi
     on_path remove
     case $all in
-        [Yy]*) rm -rf "$home" || fail "could not remove $home" ;;
-        *) rm -rf "$made" || fail "could not remove $made" ;;
+        [Yy]*) rm -rf "$home" ;;
+        *) rm -rf "$made" ;;
     esac
     step "goofi is removed"
     case $all in [Yy]*) ;; *) [ ! -d "$home" ] || note "your files stay in $(shown "$home")" ;; esac
