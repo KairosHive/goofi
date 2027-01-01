@@ -1,0 +1,16 @@
+name: Probe
+on:
+  push:
+    paths: ['.github/probe/**', '.github/workflows/probe.yml']
+jobs:
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File .github/probe/real.ps1
