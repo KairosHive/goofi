@@ -72,14 +72,15 @@ POWERSHELL
             ;;
         *)
             if [ "$1" = find ]; then
-                sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1
+                LC_ALL=C sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1
                 return
             fi
             line="case \":\$PATH:\" in *\":$root:\"*) ;; *) export PATH=\"$root:\$PATH\" ;; esac # goofi"
             zsh=${ZDOTDIR:-$HOME}/.zshrc
             for file in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$zsh"; do
                 [ -f "$file" ] || [ "$file" = "$HOME/.profile" ] || { [ "$file" = "$zsh" ] && [ "$(basename "${SHELL-}")" = zsh ]; } || continue
-                # By bytes, and as text whatever the file holds: every other line stays as it is.
+                # By bytes, and as text whatever the file holds: every other line stays as it
+                # is, and a line that is no text of the locale stops no tool.
                 if LC_ALL=C grep -aqxF "$line" "$file" 2> /dev/null; then
                     [ "$1" != add ] || continue
                     rest=$(mktemp)

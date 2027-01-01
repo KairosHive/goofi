@@ -48,7 +48,7 @@ found() {
 # What a removal left of that: the line in a start file, the entry in the registry.
 left() {
     case "$(uname -s)" in
-        Darwin | Linux) grep -s '# goofi$' "$home/.profile" "$home/.bashrc" "$home/.zshrc" || : ;;
+        Darwin | Linux) LC_ALL=C grep -as '# goofi$' "$home/.profile" "$home/.bashrc" "$home/.zshrc" || : ;;
         *) found ;;
     esac
 }
