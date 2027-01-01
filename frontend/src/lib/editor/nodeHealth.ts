@@ -1,6 +1,6 @@
 /** The one derivation of a node's status dot, so every surface that draws one agrees. */
-import type { StatusTone } from '$lib/ui';
-import type { NodeInstanceInfo, NodeRuntime } from '$lib/api/control';
+import type { StatusTone } from '#lib/ui/index.ts';
+import type { NodeInstanceInfo, NodeRuntime } from '#lib/api/control.ts';
 
 /** The compact runtime token the status pill carries, and the long form for its tooltip. Every
  * token is `<language>.<where>`, both halves two letters, so the pill's width never moves. */

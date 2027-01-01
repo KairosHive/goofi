@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { DataFrame } from '$lib/codec/decode';
+	import type { DataFrame } from '#lib/codec/decode.ts';
 	import type { SettingsMap } from './module';
 	import TableTree from './TableTree.svelte';
 	import { tableChildren } from './tableTree';

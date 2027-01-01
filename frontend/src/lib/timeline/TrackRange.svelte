@@ -5,9 +5,9 @@
      curve's bar has its least and its most beside its two ends, each a number that a click makes
      a field. Where the lane's axis runs up, the bar's top is the highest. -->
 <script lang="ts">
-	import type { Track } from '$lib/api/generated';
-	import RenameField from '$lib/inspector/RenameField.svelte';
-	import { fixed } from '$lib/ui';
+	import type { Track } from '#lib/api/generated.ts';
+	import RenameField from '#lib/inspector/RenameField.svelte';
+	import { fixed } from '#lib/ui/index.ts';
 	import RangeBar from './RangeBar.svelte';
 
 	let {

@@ -1,8 +1,8 @@
 /** Fill a store replica the way the manager does — by emitting `doc_state` / `doc_patch`, never by writing into it. */
-import type { JsonValue } from '$lib/api/generated';
-import { isObj, keepsOrder, type Obj, type Op } from '$lib/crdt/ops';
-import { emptyDoc, type Doc } from '$lib/crdt/graphDoc';
-import { SCOPE_TYPE } from '$lib/api/vocab';
+import type { JsonValue } from '#lib/api/generated.ts';
+import { isObj, keepsOrder, type Obj, type Op } from '#lib/crdt/ops.ts';
+import { emptyDoc, type Doc } from '#lib/crdt/graphDoc.ts';
+import { SCOPE_TYPE } from '#lib/api/vocab.ts';
 import type { FakeControl } from './fakeControl';
 
 export class DocSeed {

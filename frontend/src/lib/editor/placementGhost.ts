@@ -1,6 +1,6 @@
 /** The node a placement shows before it is born: a record of the type, drawn by the same card as
  *  every live node, so the two can never diverge. Its viewers open collapsed, since it has no feed. */
-import type { NodeInstanceInfo, NodeTypeInfo } from '$lib/api/control';
+import type { NodeInstanceInfo, NodeTypeInfo } from '#lib/api/control.ts';
 import { bareName } from './typeId';
 
 export const GHOST_UID = '__ghost__';

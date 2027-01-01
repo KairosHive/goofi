@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { MachineView } from '$lib/crdt/graphDoc';
+import type { MachineView } from '#lib/crdt/graphDoc.ts';
 import { outgoing } from './model';
 import { columnOrder, duration, joined, widths } from './order';
 import { scaled, seconds } from './span';

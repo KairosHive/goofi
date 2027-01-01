@@ -1,7 +1,7 @@
 <!-- A value that is a button until it is clicked, then a field: the one rename control, for a
      name in an identity bar, a playhead, or a number of the timeline. -->
 <script lang="ts">
-	import { MODE_ATTRS, focusSelect } from '$lib/ui';
+	import { MODE_ATTRS, focusSelect } from '#lib/ui/index.ts';
 
 	let {
 		value,

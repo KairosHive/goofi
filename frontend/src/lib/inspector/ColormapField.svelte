@@ -5,8 +5,8 @@
      stop in hand. A drag previews; its release stores the whole list, in order of place. -->
 <script lang="ts">
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { Button, IconButton, Icon, Field, NumberInput, Popover, Segmented, ColorPanel, colorCss } from '$lib/ui';
-	import { claimFieldControlId } from '$lib/ui/field';
+	import { Button, IconButton, Icon, Field, NumberInput, Popover, Segmented, ColorPanel, colorCss } from '#lib/ui/index.ts';
+	import { claimFieldControlId } from '#lib/ui/field.ts';
 	import { BLENDS, PRESETS, gradient, inserted, preset, sorted, widestGap, type Blend, type Stop } from './colormap';
 
 	let {

@@ -1,21 +1,21 @@
 <script lang="ts">
-	import { pluginHeaders, activateHeader, headerInert } from '$lib/plugins/runtime.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
+	import { pluginHeaders, activateHeader, headerInert } from '#lib/plugins/runtime.svelte.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
 	import { workspace } from 'panelty';
-	import { harnesses, harnessLabel } from '$lib/stores/harness.svelte';
-	import { presence } from '$lib/stores/presence.svelte';
-	import { listen } from '$lib/stores/listen.svelte';
-	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { paints as p } from '$lib/api/frames';
-	import { patchName } from '$lib/api/patchFile';
-	import { activeOrOnlyEditor } from '$lib/panels/editorCommands';
+	import { harnesses, harnessLabel } from '#lib/stores/harness.svelte.ts';
+	import { presence } from '#lib/stores/presence.svelte.ts';
+	import { listen } from '#lib/stores/listen.svelte.ts';
+	import { variableValue, watchVariables } from '#lib/stores/variableValues.svelte.ts';
+	import { paints as p } from '#lib/api/frames.ts';
+	import { patchName } from '#lib/api/patchFile.ts';
+	import { activeOrOnlyEditor } from '#lib/panels/editorCommands.ts';
 	import { sameKeys } from './slotProximity';
 	import { onMount, untrack, type Snippet } from 'svelte';
 	import type { MenuItem } from 'panelty';
 	import { createWidthCache, planOverflow, type OverflowItem } from 'panelty';
-	import { IconButton, Badge, Button, Icon, StatusDot, ContextMenu } from '$lib/ui';
+	import { IconButton, Badge, Button, Icon, StatusDot, ContextMenu } from '#lib/ui/index.ts';
 
 	// The header holds APP-GLOBAL actions only; anything acting on one panel belongs to that panel.
 	type Props = {

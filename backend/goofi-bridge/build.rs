@@ -151,7 +151,6 @@ const INPUTS: &[&str] = &[
     "static",
     "package.json",
     "package-lock.json",
-    "svelte.config.js",
     "vite.config.ts",
     "tsconfig.json",
 ];

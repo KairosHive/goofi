@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { graph } from '$lib/stores/graph.svelte';
-	import { consoleStore } from '$lib/stores/console.svelte';
-	import { FS_SORTS, getControl, type DirListing, type FsEntry, type FsRoot, type FsSort } from '$lib/api/control';
-	import { downloadPatch, patchStem } from '$lib/api/patchFile';
-	import { errorText } from '$lib/stores/notify.svelte';
-	import { Bar, Button, ConfirmDialog, Dialog, EmptyState, Icon, IconButton, Progress, ScrollArea, TextInput } from '$lib/ui';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { consoleStore } from '#lib/stores/console.svelte.ts';
+	import { FS_SORTS, getControl, type DirListing, type FsEntry, type FsRoot, type FsSort } from '#lib/api/control.ts';
+	import { downloadPatch, patchStem } from '#lib/api/patchFile.ts';
+	import { errorText } from '#lib/stores/notify.svelte.ts';
+	import { Bar, Button, ConfirmDialog, Dialog, EmptyState, Icon, IconButton, Progress, ScrollArea, TextInput } from '#lib/ui/index.ts';
 	import { onMount, untrack } from 'svelte';
 
 	type Props = {

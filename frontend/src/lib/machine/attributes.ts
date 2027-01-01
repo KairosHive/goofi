@@ -1,9 +1,9 @@
 /** An attribute as a node's param: the faces the inspector offers, and the descriptor that draws a
  * value with the param widget of the attribute's kind. */
-import type { Attribute, AttributeKind, Control, Literal } from '$lib/api/generated';
-import { PARAM_BASE, type ParamDescriptor } from '$lib/api/types';
-import { KIND, bornValue } from '$lib/panels/controlLayout';
-import type { IconName } from '$lib/ui/icons';
+import type { Attribute, AttributeKind, Control, Literal } from '#lib/api/generated.ts';
+import { PARAM_BASE, type ParamDescriptor } from '#lib/api/types.ts';
+import { KIND, bornValue } from '#lib/panels/controlLayout.ts';
+import type { IconName } from '#lib/ui/icons.ts';
 
 export type Face = 'number' | 'vector' | 'color' | 'envelope' | 'toggle' | 'text' | 'select';
 

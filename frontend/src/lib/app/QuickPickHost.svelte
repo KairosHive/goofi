@@ -1,7 +1,7 @@
 <!-- The one quick pick, drawn where it was asked for. Mounted once, in the shell. -->
 <script lang="ts">
-	import { QuickPick } from '$lib/ui';
-	import { quickPick } from '$lib/stores/quickPick.svelte';
+	import { QuickPick } from '#lib/ui/index.ts';
+	import { quickPick } from '#lib/stores/quickPick.svelte.ts';
 
 	const picks = quickPick();
 </script>

@@ -1,11 +1,11 @@
 /** Undo/redo as the manager keeps it: one history for every client, every write a step in it, and
  * this store mirrors the labels the hello, the flips' replies and the `history` event put on top. */
-import { getControl, historyFeed, type Control, type HistoryLabels, type Step } from '$lib/api/control';
+import { getControl, historyFeed, type Control, type HistoryLabels, type Step } from '#lib/api/control.ts';
 import { asNavContext, captureNavContext, restoreNavContext } from './navContext';
 import { flash } from './flash.svelte';
 import { graph, type GraphStore } from './graph.svelte';
 import { notify } from './notify.svelte';
-import { lazy } from '$lib/lazy';
+import { lazy } from '#lib/lazy.ts';
 
 /** What `undo` and `redo` answer. */
 interface FlipReply extends HistoryLabels {

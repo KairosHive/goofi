@@ -2,19 +2,19 @@
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { dtypeColor } from './categoryColor';
 	import { engineOf, familyColor } from './typeId';
-	import SlotViewer from '$lib/viewers/SlotViewer.svelte';
-	import { isSlotExpanded } from '$lib/viewers/inlineView';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { flash } from '$lib/stores/flash.svelte';
+	import SlotViewer from '#lib/viewers/SlotViewer.svelte';
+	import { isSlotExpanded } from '#lib/viewers/inlineView.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { flash } from '#lib/stores/flash.svelte.ts';
 	import { inputPorts, inputUnits, outputTops } from './nodeMetrics';
 	import { createLongPress, type MenuItem } from 'panelty';
-	import { selection } from '$lib/stores/selection.svelte';
-	import { graph, readExpression } from '$lib/stores/graph.svelte';
+	import { selection } from '#lib/stores/selection.svelte.ts';
+	import { graph, readExpression } from '#lib/stores/graph.svelte.ts';
 	import { nodeHealth } from './nodeHealth';
-	import { StatusDot, ContextMenu } from '$lib/ui';
+	import { StatusDot, ContextMenu } from '#lib/ui/index.ts';
 	import { formatNodeLoad } from './nodeStats';
-	import type { NodeInstanceInfo } from '$lib/api/control';
-	import { provideAnchor } from '$lib/viewers/plotHost';
+	import type { NodeInstanceInfo } from '#lib/api/control.ts';
+	import { provideAnchor } from '#lib/viewers/plotHost.ts';
 
 	let { data, selected, positionAbsoluteX, positionAbsoluteY, zIndex }: NodeProps = $props();
 	// Where this card sits in flow units, for the viewers that draw on the editor's plot surface.

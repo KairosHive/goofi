@@ -21,7 +21,7 @@
 	import { createLongPress } from 'panelty';
 	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
-	import { graph } from '$lib/stores/graph.svelte';
+	import { graph } from '#lib/stores/graph.svelte.ts';
 	import { bindTapZoom } from './doubleTapZoom';
 	import FlowApi from './FlowApi.svelte';
 	import { GRID } from './nodeMetrics';

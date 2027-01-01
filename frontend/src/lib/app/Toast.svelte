@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { errorText, notify } from '$lib/stores/notify.svelte';
+	import { errorText, notify } from '#lib/stores/notify.svelte.ts';
 
 	// Above the derived: this is the store's first caller, and constructing its `$state` inside a
 	// tracking scope makes every later `raise()` silent.

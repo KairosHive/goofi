@@ -64,7 +64,7 @@ with an example:
 cargo run -- --load examples/psd-topomap.gfi
 ```
 
-The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
+The [documentation](https://goofi.kairos-hive.org/docs/install/) has the full install guide.
 
 ### Install a release
 

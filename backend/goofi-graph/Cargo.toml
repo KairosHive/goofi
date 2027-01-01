@@ -18,5 +18,5 @@ serde_yaml_ng = "0.10"
 walkdir = "2"
 # No default features: every entry is stamped 1980-01-01, so a repack does not differ, and
 # `deflate-flate2-zlib-rs` selects a backend without zopfli.
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ts-rs = { version = "12", features = ["serde-compat", "indexmap-impl", "serde-json-impl"] }

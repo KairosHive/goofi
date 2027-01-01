@@ -2,7 +2,7 @@
  * largest loop leads, each smaller loop opens at the state it shares with what is placed, and a
  * state in no loop follows the state that leads to it; so a melody reads left to right along
  * the way a playhead most often goes. */
-import type { MachineView } from '$lib/crdt/graphDoc';
+import type { MachineView } from '#lib/crdt/graphDoc.ts';
 import { boundsOf } from './span';
 
 /** How many simple cycles are enumerated before the search stops: a machine wired all-to-all has

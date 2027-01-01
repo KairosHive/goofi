@@ -2,12 +2,12 @@
      are armed. What is armed lives in the document; the session lives in `record status`. -->
 <script lang="ts">
 	import { type MenuItem, type PanelProps } from 'panelty';
-	import { VIDEO_QUALITIES, type VideoQuality } from '$lib/api/types';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { dropTarget, DropHint, type Point } from '$lib/drag';
+	import { VIDEO_QUALITIES, type VideoQuality } from '#lib/api/types.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { dropTarget, DropHint, type Point } from '#lib/drag/index.ts';
 	import { byName } from './nodeChoices';
-	import { Bar, Button, EmptyState, Field, Icon, IconButton, ScrollArea, Select, StatusDot, TextInput, under, ContextMenu } from '$lib/ui';
+	import { Bar, Button, EmptyState, Field, Icon, IconButton, ScrollArea, Select, StatusDot, TextInput, under, ContextMenu } from '#lib/ui/index.ts';
 
 	const { panelId }: PanelProps = $props();
 

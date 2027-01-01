@@ -1,6 +1,6 @@
 # UI patterns
 
-An audit of every panel against `$lib/ui` and `panelty`: this file holds what is open. Each
+An audit of every panel against `#lib/ui` and `panelty`: this file holds what is open. Each
 item below is from a read of the code; an item marked "survey" was
 found by a subagent and is not checked line by line.
 

@@ -1,5 +1,5 @@
 /** The clipboard payload: a graph fragment in the shape a `.gfi` carries, and its version. Putting
- * it on the platform clipboard is `$lib/clipboard`'s job; this module is only the shape. */
+ * it on the platform clipboard is `#lib/clipboard.ts`'s job; this module is only the shape. */
 const CLIP_VERSION = 4; // bumped on a shape change, so an older tab's text is refused
 
 export interface Clipboard {

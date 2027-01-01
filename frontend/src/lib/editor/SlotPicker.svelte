@@ -1,7 +1,7 @@
 <!-- SlotPicker — the slots a node dropped into a cable takes it by: inputs left, outputs right.
      A pick moves the cable at once; Escape and a press outside close it and keep the pick. -->
 <script lang="ts">
-	import { Popover } from '$lib/ui';
+	import { Popover } from '#lib/ui/index.ts';
 	import { dtypeColor } from './categoryColor';
 	import type { SlotChoice } from './rewire';
 

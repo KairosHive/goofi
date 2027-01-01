@@ -2,7 +2,7 @@
  * arrangement locally, and the viewpoint never leaves as one. */
 import { describe, expect, it, beforeEach } from 'vitest';
 import { workspace, type Workspace } from 'panelty';
-import { FakeControl } from '$lib/test/fakeControl';
+import { FakeControl } from '#lib/test/fakeControl.ts';
 import { goofiLayoutHost } from './layoutHost';
 import { history } from './history.svelte';
 

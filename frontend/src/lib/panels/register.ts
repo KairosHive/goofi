@@ -1,7 +1,7 @@
 import type { Component } from 'svelte';
 import { registerPanel, type PanelProps } from 'panelty';
-import { PANEL_TYPES, type PanelTypeId } from '$lib/api/vocab';
-import { harnesses } from '$lib/stores/harness.svelte';
+import { PANEL_TYPES, type PanelTypeId } from '#lib/api/vocab.ts';
+import { harnesses } from '#lib/stores/harness.svelte.ts';
 import EmptyPanel from './EmptyPanel.svelte';
 import NodeEditorPanel from './NodeEditorPanel.svelte';
 import InspectorPanel from './InspectorPanel.svelte';

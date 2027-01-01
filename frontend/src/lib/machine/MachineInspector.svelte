@@ -5,19 +5,19 @@
      lights its columns, and a paint in one of them lands in all. Under the rows, a section each:
      the settings of the selected states, those of their transitions, and the playheads. -->
 <script lang="ts">
-	import type { Attribute, Literal, Span } from '$lib/api/generated';
-	import type { SourcePatch } from '$lib/api/types';
-	import type { MachineView } from '$lib/crdt/graphDoc';
+	import type { Attribute, Literal, Span } from '#lib/api/generated.ts';
+	import type { SourcePatch } from '#lib/api/types.ts';
+	import type { MachineView } from '#lib/crdt/graphDoc.ts';
 	import { beginDrag } from 'panelty';
-	import { isValidIdentifier } from '$lib/crdt/graphDoc';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import RenameField from '$lib/inspector/RenameField.svelte';
-	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
-	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { Button, ColorPicker, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, Select, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
-	import { hexOf, parseHex } from '$lib/ui/color';
+	import { isValidIdentifier } from '#lib/crdt/graphDoc.ts';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import RenameField from '#lib/inspector/RenameField.svelte';
+	import { graph, type MachineOp } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
+	import { variableValue, watchVariables } from '#lib/stores/variableValues.svelte.ts';
+	import { Button, ColorPicker, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, Select, TextInput, Toggle, colorCss, curvePath } from '#lib/ui/index.ts';
+	import { hexOf, parseHex } from '#lib/ui/color.ts';
 	import AttributeForm from './AttributeForm.svelte';
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceIcon, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';

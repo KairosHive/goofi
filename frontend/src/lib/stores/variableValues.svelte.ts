@@ -1,9 +1,9 @@
 /* The live value of every variable someone watches, read through the data worker as a slot's frame
  * is: `/data/variables/<name>`. The document carries no value, so this is the one place a panel,
  * a widget or a chip reads one from. */
-import { bindViewer } from '$lib/api/frames';
-import type { Literal } from '$lib/api/generated';
-import { isArrayFrame, isStringFrame, type ArrayData, type DataFrame } from '$lib/codec/decode';
+import { bindViewer } from '#lib/api/frames.ts';
+import type { Literal } from '#lib/api/generated.ts';
+import { isArrayFrame, isStringFrame, type ArrayData, type DataFrame } from '#lib/codec/decode.ts';
 import { SvelteMap } from 'svelte/reactivity';
 
 /** The latest frame per watched variable; absent until its first frame lands. Keyed, so a frame

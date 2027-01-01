@@ -2,10 +2,10 @@
  * The browser replica of goofi's control-plane document, as `goofi_graph::Graph::projection` builds it.
  * Every reader is total: an absent or wrongly-typed leaf answers a default rather than throwing.
  */
-import { EMPTY_PANEL_TYPE, OWN_GROUPS, RESERVED, SCOPE_TYPE, boundaryType } from '$lib/api/vocab';
-import { VIDEO_QUALITIES, type VideoQuality } from '$lib/api/types';
-import type { Control, Link, Literal, Lock, Machine } from '$lib/api/generated';
-import type { NodeTypeDecl } from '$lib/api/control';
+import { EMPTY_PANEL_TYPE, OWN_GROUPS, RESERVED, SCOPE_TYPE, boundaryType } from '#lib/api/vocab.ts';
+import { VIDEO_QUALITIES, type VideoQuality } from '#lib/api/types.ts';
+import type { Control, Link, Literal, Lock, Machine } from '#lib/api/generated.ts';
+import type { NodeTypeDecl } from '#lib/api/control.ts';
 import type { LayoutNode, Workspace } from 'panelty';
 import { obj, type Obj } from './ops';
 

@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { graph } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
 	import { dtypeColor } from './categoryColor';
 	import { ALL_TAB, byTab, openingTab, paletteTabs, rankNodeTypes, tabOf } from './nodeSearch';
 	import { bareName, familyColor } from './typeId';
 	import { nodeTypeSource } from './nodeTypeSource';
-	import { getControl, type NodeTypeInfo, type ScanDiff } from '$lib/api/control';
-	import { boundaryType } from '$lib/api/vocab';
-	import { ui, type SlotClickSeed } from '$lib/stores/ui.svelte';
+	import { getControl, type NodeTypeInfo, type ScanDiff } from '#lib/api/control.ts';
+	import { boundaryType } from '#lib/api/vocab.ts';
+	import { ui, type SlotClickSeed } from '#lib/stores/ui.svelte.ts';
 	import { seedSlot } from './seedSlot';
 	import { onMount, tick, untrack } from 'svelte';
-	import { EmptyState, Icon, IconButton, MODE_ATTRS, Tabs, reveal, stepWrapped } from '$lib/ui';
+	import { EmptyState, Icon, IconButton, MODE_ATTRS, Tabs, reveal, stepWrapped } from '#lib/ui/index.ts';
 
 	type Props = {
 		onPick: (type: NodeTypeInfo) => void;

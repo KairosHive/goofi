@@ -1,12 +1,12 @@
 <!-- Shared chrome for the node-linked panels (Inspector / Viewer). -->
 <script lang="ts">
 	import type { PanelProps } from 'panelty';
-	import type { NodeInstanceInfo } from '$lib/api/control';
-	import { graph } from '$lib/stores/graph.svelte';
+	import type { NodeInstanceInfo } from '#lib/api/control.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
 	import { linkedNodeName, workspace } from 'panelty';
-	import { Bar, StatusDot, EmptyState } from '$lib/ui';
-	import { nodeHealth } from '$lib/editor/nodeHealth';
-	import { dropTarget, DropHint } from '$lib/drag';
+	import { Bar, StatusDot, EmptyState } from '#lib/ui/index.ts';
+	import { nodeHealth } from '#lib/editor/nodeHealth.ts';
+	import { dropTarget, DropHint } from '#lib/drag/index.ts';
 	import NodeSelect from './NodeSelect.svelte';
 	import type { Snippet } from 'svelte';
 
