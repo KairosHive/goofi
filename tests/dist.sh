@@ -61,7 +61,7 @@ left() {
 case "$(uname -s)" in
     Darwin | Linux) ;;
     *)
-        theirs=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { \$_ -and (Test-Path -LiteralPath (\$_ + '\\toolchain')) }")
+        theirs=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { \$_ -and (Test-Path -LiteralPath (\$_ + '\\toolchain')) }" | tr -d '\r')
         [ -z "$theirs" ] || { echo "dist: a goofi is on this user's PATH ($theirs): the gate does not run beside it" && exit 1; }
         ;;
 esac

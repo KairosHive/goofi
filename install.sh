@@ -34,21 +34,22 @@ say() { printf '%s\n' "$*"; }
 step() { say "  $green$ok$off $*"; }
 note() { say "    $dim$dot $*$off"; }
 fail() {
+    cooked
     say "  $red$no The installer stopped.$off" >&2
     say "    $red$*$off" >&2
     exit 1
 }
 # A directory in the one spelling that is stored and compared: a `~` at its start is the
-# user's home, it starts at the root of the system, it has no `.` or `..`, one slash between
-# its parts and none at its end, and Windows gets its own spelling.
+# user's home, it starts at the root of the system or of a drive, it has no `.` or `..`, one
+# slash between its parts and none at its end, and Windows gets its own spelling.
 whole() {
     case $1 in "~" | "~/"*) set -- "$HOME${1#"~"}" ;; esac
-    case $1 in /* | [A-Za-z]:*) ;; *) set -- "$PWD/$1" ;; esac
+    set -- "$(case $(uname -s) in
+        MINGW* | MSYS*) cygpath -am "$1" ;;
+        *) case $1 in /*) say "$1" ;; *) say "$PWD/$1" ;; esac | tr -s / ;;
+    esac | sed 's|\([^:]\)/$|\1|')"
     case $1/ in */./* | */../*) fail "write the directory with no . and no .. in it: $1" ;; esac
-    case $(uname -s) in
-        MINGW* | MSYS*) cygpath -m "$1" ;;
-        *) say "$1" | tr -s / ;;
-    esac | sed 's|\(.\)/$|\1|'
+    say "$1"
 }
 # A path as a screen shows it: under the user's home, from `~`.
 shown() { case $1 in "$user"/*) say "~${1#"$user"}" ;; *) say "$1" ;; esac; }
@@ -263,7 +264,8 @@ main() {
     # Who answers. Lines of standard input, where it is no terminal and holds one: an agent or
     # a script. Else the person at the terminal, where one opens: its keys, on a screen that
     # stands in place. Else nobody, and each screen takes its row in brackets.
-    return=$(printf '\r') escape=$(printf '\033') tui='' person='' cursor='' unpacked='' first='' user=$(whole "$HOME")
+    return=$(printf '\r') escape=$(printf '\033') tui='' person='' cursor='' unpacked='' first=''
+    user=$(whole "$HOME")
     if [ ! -t 0 ] && { IFS= read -r first || [ -n "$first" ]; } 2> /dev/null; then
         exec 3<&0
     else
@@ -271,16 +273,12 @@ main() {
         exec 3< /dev/null
         if (: <> /dev/tty) 2> /dev/null; then
             exec 3< /dev/tty 4> /dev/tty
-            person=1
-            [ "${TERM-}" = dumb ] || { saved=$(stty -g < /dev/tty) && tui=1; }
+            person=1 saved=$(stty -g < /dev/tty)
+            [ "${TERM-}" = dumb ] || tui=1
         fi
     fi
     trap 'cooked || :; [ -z "$unpacked" ] || rm -rf "$unpacked"' EXIT
     trap 'exit 1' HUP INT QUIT TERM
-    # Room for the tallest screen, and the place where each screen is drawn: a terminal keeps
-    # with the place that it cuts a long line there.
-    raw
-    [ -z "$tui" ] || printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
 
     # The goofi that is installed: the one that PATH finds, else the one that this script put
     # on the PATH of new terminals, else one in the default place. A goofi is a directory that
@@ -289,6 +287,12 @@ main() {
     root=$(whole "${found:-$HOME/.local/share/goofi}")
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
     new=$(curl -fsSL --max-time 20 "$from/version" 2> /dev/null) || new=
+    # What a person typed before the first screen stood is no answer to it.
+    [ -z "$person" ] || { stty -icanon min 0 time 0 < /dev/tty && { dd bs=4096 count=1 <&3 > /dev/null 2>&1 || :; } && stty "$saved" < /dev/tty; }
+    # Room for the tallest screen, and the place where each screen is drawn: a terminal keeps
+    # with the place that it cuts a long line there.
+    raw
+    [ -z "$tui" ] || printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
     if [ -d "$root/toolchain" ]; then installed; else fresh; fi
 }
 
@@ -321,13 +325,16 @@ fresh() {
 }
 
 # The two places are goofi's own and apart, or nothing is changed: an update replaces the
-# program directory and a removal takes both away. Neither is the root of the system, the root
-# of a drive or the user's whole home, and neither holds the other.
+# program directory and a removal takes both away. Neither is the root of a drive or holds the
+# user's own home, as the system names the two, and neither holds the other.
 apart() {
+    mine=$(cd "$HOME" && pwd -P)
     for place in "$root" "$home"; do
-        case $place in / | "$user" | [A-Za-z]:) fail "$place is not a directory of goofi's own" ;; esac
+        held=$(cd "$place" 2> /dev/null && pwd -P) || held=$place
+        case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
+        case $mine/ in "${held%/}"/*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
     done
-    case $home/ in "$root"/*) fail "the home of goofi is in its program directory, which an update replaces: $home" ;; esac
+    case $home/ in "$root"/*) fail "the home of goofi is in its program directory: $home" ;; esac
     case $root/ in "$home"/*) fail "the program directory is in the home of goofi: $root" ;; esac
 }
 
@@ -392,15 +399,9 @@ remove() {
     apart
     made=$home/runtime all=no
     while :; do
-        # The user's files, where there are some, and never a directory that holds the user's
-        # own home through a link.
+        # The user's files, where there are some.
         files="Remove my nodes, recordings and settings in $(shown "$home") too   $all"
-        if [ ! -d "$home" ]; then
-            files="-Remove my files too   $(shown "$home") holds none"
-        else
-            held=$(cd "$home" && pwd -P)
-            case $(cd "$HOME" && pwd -P)/ in "${held%/}"/*) files="-Remove my files too   not offered: $(shown "$home") holds your own home" ;; esac
-        fi
+        [ -d "$home" ] || files="-Remove my files too   $(shown "$home") holds none"
         screen "  Remove goofi $old
     $dim$dot the program   $(shown "$root"), and its place on PATH$off
     $dim$dot what goofi made in its home   $(shown "$made")$off
