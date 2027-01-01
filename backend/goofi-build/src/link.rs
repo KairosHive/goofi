@@ -1,7 +1,7 @@
 //! The library of a node: the objects that `rustc` made of it, linked by `rust-lld`, the linker
-//! that the Rust toolchain holds for every system. It is linked against the runtime library alone
-//! and takes nothing of the machine: no C compiler and no development kit. What the runtime
-//! library does not define, the system's own libraries do when the library is opened.
+//! that the Rust toolchain holds for every system. It is linked against the runtime library, and
+//! what that does not define the system's own libraries do when the node is opened: no C compiler
+//! and no development kit is needed.
 //!
 //! Linux and macOS open the library as they open any other. Windows with Smart App Control opens
 //! none that was made on this machine: there the finished library is put in memory ([`mapped`]).
@@ -24,7 +24,7 @@ pub(crate) fn link(objects: &[PathBuf], runtime: &Path, libs: &Path, library: &P
     let builtins = builtins.filter(|p| p.extension().is_some_and(|x| x == "rlib") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libcompiler_builtins-")));
     let mut cmd = Command::new(&lld);
     #[cfg(target_os = "linux")]
-    cmd.args(["-flavor", "gnu", "-shared", "-Bsymbolic", "--gc-sections", "--eh-frame-hdr", "-z", "now", "-o"]).arg(library).arg(runtime);
+    cmd.args(["-flavor", "gnu", "-shared", "-Bsymbolic", "--gc-sections", "--eh-frame-hdr", "-z", "now", "-o"]).arg(library).args(c_libraries()).arg(runtime);
     #[cfg(target_os = "macos")]
     {
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
@@ -36,10 +36,22 @@ pub(crate) fn link(objects: &[PathBuf], runtime: &Path, libs: &Path, library: &P
         cmd.arg("-o").arg(library).arg(runtime);
     }
     #[cfg(windows)]
-    {
-        let _ = runtime;
-        cmd.args(["-flavor", "link", "/nologo", "/dll", "/noentry", "/noimplib"]).arg(format!("/out:{}", library.display()));
-        mapped::names(&lld, objects, library, &mut cmd)?;
-    }
-    crate::run("rust-lld", cmd.args(objects).args(builtins))
+    cmd.args(["-flavor", "link", "/nologo", "/dll", "/noentry", "/noimplib"]).arg(format!("/out:{}", library.display()));
+    cmd.args(objects).args(builtins);
+    // Last: it answers for the names that no object and no builtin defines.
+    #[cfg(windows)]
+    mapped::names(&lld, objects, runtime, library, &mut cmd)?;
+    crate::run("rust-lld", &mut cmd)
+}
+
+/// The C library and its math library, where this machine has them: a name linked against them is
+/// the newest of its versions, and one that is left open is the oldest, which is slower.
+#[cfg(target_os = "linux")]
+fn c_libraries() -> Vec<PathBuf> {
+    // SAFETY: the math library of the system, which runs nothing when it opens.
+    let _math = unsafe { libloading::Library::new("libm.so.6") };
+    let mut mapped: Vec<PathBuf> = std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|line| Some(line[line.find('/')?..].into())).collect();
+    mapped.retain(|path| path.ends_with("libm.so.6") || path.ends_with("libc.so.6"));
+    mapped.dedup();
+    mapped
 }

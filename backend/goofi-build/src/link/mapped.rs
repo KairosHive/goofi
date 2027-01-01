@@ -216,7 +216,7 @@ fn map(file: &[u8], find: impl Fn(&CStr) -> Option<usize>) -> Result<Vec<(CStrin
 /// Tell `link` of the names in `objects`: it exports each of goofi's that they define, and leaves
 /// open what they only call. An import library, which `lld` writes beside `library`, stands for all
 /// of that, and [`open`] finds each name.
-pub(crate) fn names(lld: &Path, objects: &[PathBuf], library: &Path, link: &mut Command) -> Result<(), String> {
+pub(crate) fn names(lld: &Path, objects: &[PathBuf], runtime: &Path, library: &Path, link: &mut Command) -> Result<(), String> {
     let mut open = std::collections::BTreeSet::new();
     for object in objects {
         let bytes = std::fs::read(object).map_err(|e| e.to_string())?;
@@ -243,7 +243,7 @@ pub(crate) fn names(lld: &Path, objects: &[PathBuf], library: &Path, link: &mut 
     }
     let (list, stubs) = (library.with_extension("def"), library.with_extension("lib"));
     let text: String = open.iter().map(|name| format!("  \"{name}\"\n")).collect();
-    std::fs::write(&list, format!("LIBRARY goofi_rt\nEXPORTS\n{text}")).map_err(|e| format!("{}: {e}", list.display()))?;
+    std::fs::write(&list, format!("LIBRARY {}\nEXPORTS\n{text}", runtime.file_name().unwrap_or_default().to_string_lossy())).map_err(|e| format!("{}: {e}", list.display()))?;
     let machine = if cfg!(target_arch = "aarch64") { "/machine:arm64" } else { "/machine:x64" };
     let mut cmd = Command::new(lld);
     cmd.args(["-flavor", "link", "/lib", "/nologo", machine]).arg(format!("/def:{}", list.display())).arg(format!("/out:{}", stubs.display()));

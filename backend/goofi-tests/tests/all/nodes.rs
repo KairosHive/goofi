@@ -200,7 +200,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     let live = g.add("Twice");
     emits(&g, live, 2.0);
     // Authored after boot, so it runs HOSTED: its library open in a child of goofi's own
-    // binary, and never in this process, which keeps every image it links.
+    // binary, and never in this process, which keeps every library it opens.
     let r = g.call("library get", j!({ "type": "Twice" }));
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
     let level = g.add("audio:Level");
@@ -257,17 +257,25 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     emits(&g, live, 3.0);
 }
 
-/// A node may keep a thread-local of its own, as any Rust library may. Windows alone refuses one:
-/// it gives a library that goofi put in memory no thread-local block.
-#[cfg(unix)]
+/// A node may use what any Rust library may: what the compiler calls and no system library has (a
+/// 128-bit division), and a thread-local of its own. Windows alone refuses the last, with the
+/// reason: it gives a library that goofi put in memory no thread-local block.
 #[test]
-fn a_rust_node_keeps_a_thread_local_of_its_own() {
+fn a_rust_node_links_what_the_compiler_calls_and_a_thread_local_of_its_own() {
     let g = Goofi::new();
-    let file = g.state.mount().join("nodes_audio/Local.rs");
-    write_audio_node(file.parent().unwrap(), "Local.rs", "0.25");
-    let source = std::fs::read_to_string(&file).unwrap().replace("0.25f32", "HELD.replace(0.5)");
-    std::fs::write(&file, format!("{source}\nthread_local!(static HELD: std::cell::Cell<f32> = const {{ std::cell::Cell::new(0.25) }});\n")).unwrap();
+    let dir = g.state.mount().join("nodes_audio");
+    write_audio_node(&dir, "Wide.rs", "(std::hint::black_box(6_u128) / std::hint::black_box(2)) as ");
+    write_audio_node(&dir, "Local.rs", "0.25");
+    let source = std::fs::read_to_string(dir.join("Local.rs")).unwrap().replace("0.25f32", "HELD.replace(0.5)");
+    std::fs::write(dir.join("Local.rs"), format!("{source}\nthread_local!(static HELD: std::cell::Cell<f32> = const {{ std::cell::Cell::new(0.25) }});\n")).unwrap();
     rescan(&g);
+    let wide = g.add("audio:Wide");
+    holds(&g, wide, 3.0);
+    if cfg!(windows) {
+        let row = g.row("audio:Local");
+        assert!(row["available"] == false && row["doc"].as_str().is_some_and(|d| d.contains("no `thread_local!` value of its own")), "{row}");
+        return;
+    }
     let local = g.add("audio:Local");
     holds(&g, local, 0.5);
 }
@@ -374,7 +382,8 @@ fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
 }
 
 /// Every shipped Rust node is a library linked against the one runtime library, and answers its OWN
-/// declaration, though every node takes the SDK from there.
+/// declaration, though every node takes the SDK from there. One of another runtime library is
+/// refused before its code runs.
 #[test]
 fn every_shipped_rust_node_opens_and_describes_itself() {
     let g = Goofi::new();
@@ -392,4 +401,9 @@ fn every_shipped_rust_node_opens_and_describes_itself() {
         assert!(described.insert(node.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&node.describe]);
     }
     assert!(!described.is_empty(), "no shipped Rust node");
+
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("tag"), "goofi_rt_tag_of_another_build").unwrap();
+    let why = goofi_build::load(other.path()).err().expect("a node of another build is refused");
+    assert!(why.contains("goofi_rt_tag_of_another_build"), "{why}");
 }

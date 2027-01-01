@@ -1,6 +1,6 @@
-//! The build tag of this runtime library: one exported symbol whose NAME is a hash of what a node
-//! compiled against this build depends on. A node wrapper names it, so the system refuses a node
-//! of another build by name before any of its code runs.
+//! The build tag of this runtime library: a hash of what a node compiled against this build depends
+//! on. It lies beside the library of each node, and a node of another build is refused before any
+//! of its code runs.
 //!
 //! The hash covers: the compiler (`rustc -vV`: version, commit, LLVM), the target, the flags that
 //! change the code's ABI (the encoded RUSTFLAGS, the target features, the panic strategy, the
@@ -80,13 +80,9 @@ fn main() {
     }
     let tag = format!("goofi_rt_tag_{:016x}{:016x}", h[0].finish(), h[1].finish());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    // The tag alone, for the build step that writes a node wrapper (`goofi_build`).
+    // For the build of a node (`goofi_build`).
     std::fs::write(out.join("tag"), &tag).unwrap();
-    std::fs::write(out.join("tag.rs"), format!("/// The symbol a node wrapper names.\n#[export_name = \"{tag}\"]\npub static RT_TAG: u8 = 1;\n")).unwrap();
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        // A node calls the C math library and this library does not: it stays one of its own, where
-        // the system finds it for the node.
-        Ok("linux") => println!("cargo:rustc-link-arg=-Wl,--push-state,--no-as-needed,-lm,--pop-state"),
         // The name a node asks the system for, wherever this library lies.
         Ok("macos") => println!("cargo:rustc-link-arg=-Wl,-install_name,@rpath/libgoofi_rt.dylib"),
         // What the compiler names in a function that a panic unwinds or stops in: one C runtime

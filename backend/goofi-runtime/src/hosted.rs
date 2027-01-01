@@ -1,5 +1,5 @@
-//! The hosted native tier, for every engine: a Rust node built after boot runs its image in a
-//! child of goofi's own binary, over the Python subprocess tier's exchange, so its newest build runs.
+//! The hosted native tier, for every engine: a Rust node built after boot runs in a child of goofi's
+//! own binary, over the Python subprocess tier's exchange, so its newest build runs.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub fn factory(
 /// How long the stop waits for the child to release what it holds before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A node whose image runs in a child of `host`, so this process never links it.
+/// A node that runs in a child of `host`, so this process never opens it.
 fn node(hub: Arc<Hub>, host: PathBuf, artifact: PathBuf, manifest: &'static NodeManifest) -> CodecNode<Spawned> {
     let type_name = manifest.type_name;
     let command = move || {
@@ -141,7 +141,7 @@ pub fn host_main(args: &[String]) -> i32 {
 fn serve(artifact: &Path) -> Result<(), String> {
     // FIRST, before the node loads, so a child orphaned during a slow load still stops.
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
-    // SAFETY: the node's library names the build tag of the runtime library, so `load` opens no other.
+    // SAFETY: `load` opens no node that another runtime library was built with.
     let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?.as_ref()) }?;
     let mut served = Served::open_from_env()?;
     let mut raw = loaded.raw(served.pool().clone());

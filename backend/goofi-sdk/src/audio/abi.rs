@@ -219,7 +219,7 @@ macro_rules! __audio_export {
 }
 
 /// What the generated wrapper spells around the node module: the two symbols goofi reads from the
-/// node's image. `$engine` is this SDK's engine.
+/// node's library. `$engine` is this SDK's engine.
 #[macro_export]
 macro_rules! __audio_entries {
     ($node:ident, $engine:literal) => {

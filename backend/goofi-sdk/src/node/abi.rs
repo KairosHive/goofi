@@ -192,7 +192,7 @@ macro_rules! __node_export {
 }
 
 /// What the generated wrapper spells around the node module: the two symbols goofi reads from the
-/// node's image. `$engine` is the engine of the SDK the node file names.
+/// node's library. `$engine` is the engine of the SDK the node file names.
 #[macro_export]
 macro_rules! __node_entries {
     ($node:ident, $engine:literal) => {
