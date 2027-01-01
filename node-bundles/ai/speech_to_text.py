@@ -2,13 +2,16 @@
 
 Audio frames (`[C, T]` with `sfreq`, as `signal:AudioIn` streams them) are gathered until
 `segment` seconds are held, which go out as one request and come back as one text frame; a
-segment quieter than `gate` is silence and is not sent. The key is `OPENAI_API_KEY` or
-`ELEVENLABS_API_KEY`; `base_url` points the OpenAI provider at a local server that speaks its API
-(Speaches, faster-whisper-server, LocalAI).
+segment quieter than `gate` is silence and is not sent. The requests run on a thread of their
+own, so the node reads every frame while the server answers, and a text leaves on the first frame
+after its answer. The key is `OPENAI_API_KEY` or `ELEVENLABS_API_KEY`; `base_url` points the
+OpenAI provider at a local server that speaks its API (Speaches, faster-whisper-server, LocalAI).
 """
 
+import collections
 import io
 import os
+import threading
 import wave
 
 import numpy as np
@@ -17,6 +20,7 @@ from openai import OpenAI
 import goofi
 
 RATE = 16000
+BACKLOG = 8  # segments that may wait for the server; one more drops the oldest
 
 
 class SpeechToText(goofi.SignalNode):
@@ -36,10 +40,9 @@ class SpeechToText(goofi.SignalNode):
     }
 
     def setup(self):
-        self.client = None
-        self.built_from = None
         self.held = []
         self.held_samples = 0
+        self.requests = Requests()
 
     def process(self, audio):
         p = self.params.transcription
@@ -51,17 +54,70 @@ class SpeechToText(goofi.SignalNode):
         mono = frame.reshape(-1, frame.shape[-1]).mean(axis=0) if frame.ndim > 1 else frame
         self.held.append(resample(mono, sfreq, RATE))
         self.held_samples += len(self.held[-1])
-        if self.held_samples < p.segment * RATE:
-            return None
-        segment = np.concatenate(self.held)
-        self.held, self.held_samples = [], 0
-        if np.sqrt(np.mean(segment * segment)) < p.gate:
-            return None
-        key = (p.provider, p.base_url)
-        if key != self.built_from:
-            self.client = connect(p.provider, p.base_url)
-            self.built_from = key
-        return {"text": transcribe(self.client, p.provider, p.model, encode_wav(segment))}
+        if self.held_samples >= p.segment * RATE:
+            segment = np.concatenate(self.held)
+            self.held, self.held_samples = [], 0
+            if np.sqrt(np.mean(segment * segment)) >= p.gate:
+                self.requests.send(p.provider, p.base_url, p.model, segment)
+        text = self.requests.take()
+        return None if text is None else {"text": text}
+
+    def stop(self):
+        self.requests.close()
+
+
+class Requests:
+    """The transcription requests, on a thread that owns the client: a segment waits here and not
+    in `process`, the answers come back in the order the segments were cut, and a failure is
+    raised on the tick that takes it."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.waiting = collections.deque()
+        self.answers = collections.deque()
+        self.closed = False
+        self.thread = threading.Thread(target=self.run, name="goofi-speech-to-text", daemon=True)
+        self.thread.start()
+
+    def send(self, provider, base_url, model, segment):
+        with self.changed:
+            if len(self.waiting) == BACKLOG:
+                self.waiting.popleft()
+                self.answers.append(RuntimeError(f"the server answers slower than the audio arrives: a segment was "
+                                                 f"dropped with {BACKLOG} more waiting"))
+            self.waiting.append((provider, base_url, model, segment))
+            self.changed.notify()
+
+    def take(self):
+        """The next text, or None when no answer is in; an answer that is a failure is raised."""
+        with self.changed:
+            answer = self.answers.popleft() if self.answers else None
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def run(self):
+        client, built_from = None, None
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.waiting or self.closed)
+                if self.closed:
+                    return
+                provider, base_url, model, segment = self.waiting.popleft()
+            try:
+                if (provider, base_url) != built_from:
+                    client, built_from = connect(provider, base_url), (provider, base_url)
+                answer = transcribe(client, provider, model, encode_wav(segment))
+            except Exception as e:  # noqa: BLE001 — the tick that takes it raises it as the node's error
+                answer = e
+            with self.changed:
+                self.answers.append(answer)
+
+    def close(self):
+        with self.changed:
+            self.closed = True
+            self.changed.notify()
+        self.thread.join(timeout=5)
 
 
 def resample(mono, sfreq, rate):
