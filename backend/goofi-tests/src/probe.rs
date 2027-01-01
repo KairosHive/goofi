@@ -36,7 +36,7 @@ impl OutputProbe {
     fn poll(&self) -> bool {
         let Some(payload) = self.subscriber.borrow_mut().receive() else { return false };
         let decoded = match payload {
-            Payload::Data(frame) => Some(frame),
+            Payload::Data(frame) | Payload::View(frame) => Some(frame),
             Payload::Wire(bytes) => goofi_codec::decode(&bytes).ok(),
         };
         // As a viewer reads it: a texture is the array of its pixels.

@@ -126,9 +126,9 @@ pub struct GraphicsHalf {
     /// The sizes last seen: asked, and uploaded. Only a settle can re-plan a stage's target, so
     /// the half — which ticks beside the writers of both — is what asks for one when either moves.
     last: ((u32, u32), Vec<u64>),
-    /// The inbox whose last frame could not go to the device, and why, until one does; the
-    /// picture of a node the tick calls counts as the first inbox's.
-    refused: Option<(usize, String)>,
+    /// Why the last frame of an inbox could not go to the device, until one does; the picture of
+    /// a node the tick calls counts as the first inbox's.
+    refused: std::collections::BTreeMap<usize, String>,
     /// Uploads the device or a displaced frame gave back, for the next of their size to fill.
     spare: Vec<Upload>,
     /// The node the tick calls, built on this thread, and the declared input behind each inbox.
@@ -151,7 +151,7 @@ impl GraphicsHalf {
         if let Some(meeting) = &cells.node {
             meeting.ready.store(true, Ordering::Release);
         }
-        GraphicsHalf { cells, gpu, size, last: ((u32::MAX, u32::MAX), Vec::new()), refused: None, spare: Vec::new(), node, asked: false }
+        GraphicsHalf { cells, gpu, size, last: ((u32::MAX, u32::MAX), Vec::new()), refused: Default::default(), spare: Vec::new(), node, asked: false }
     }
 
     /// Whether the render thread left something for this thread to take.
@@ -165,12 +165,8 @@ impl GraphicsHalf {
         // Two for each input: one the device reads, one to fill.
         let most = 2 * self.cells.uploads.len().max(1);
         self.spare.drain(..self.spare.len().saturating_sub(most));
-        let sent = Upload::of(&self.gpu, frame, &mut self.spare);
-        match &sent {
-            Err(why) => self.refused = Some((inbox, why.clone())),
-            Ok(_) => self.refused = self.refused.take().filter(|(of, _)| *of != inbox),
-        }
-        sent.ok()
+        self.refused.remove(&inbox);
+        Upload::of(&self.gpu, frame, &mut self.spare).map_err(|why| self.refused.insert(inbox, why)).ok()
     }
 
     /// The run the render thread asked for and waits on: its inputs in, the picture back.
@@ -211,13 +207,13 @@ impl GraphicsHalf {
         }
     }
 
-    /// The readers' readback: a full frame goes as the texture it is; the 8-bit texels go as the
-    /// GOOF frame a viewer forwards.
+    /// The readers' readback: a full frame goes as the texture it is, and one of the viewers' size as
+    /// theirs; the 8-bit texels go as the GOOF frame a viewer forwards.
     fn tap(&mut self, publish: &mut dyn FnMut(usize, Out<'_>)) {
         let Some(frame) = self.cells.tap.take() else { return };
         let Ok(pixels) = frame.as_texture().and_then(Texture::pixels) else { return };
         if pixels.format != PixelFormat::Rgba8 {
-            publish(0, Out::Wire(&frame));
+            publish(0, if frame.meta().reduced().is_some() { Out::View(&frame) } else { Out::Wire(&frame) });
             return;
         }
         let shape = [pixels.height as usize, pixels.width as usize, 4];
@@ -264,7 +260,7 @@ impl Executor for GraphicsHalf {
         }
         if let (true, Some(size)) = (wires.is_empty(), self.cells.uploaded.get(inbox)) {
             size.store(0, Ordering::Relaxed);
-            self.refused = self.refused.take().filter(|(of, _)| *of != inbox);
+            self.refused.remove(&inbox);
         }
     }
     fn params_changed(&mut self, values: &[goofi_core::Param]) -> Ticked {
@@ -284,7 +280,7 @@ impl Executor for GraphicsHalf {
         Some(if self.owed() { last_run } else { last_run + goofi_runtime::TICK })
     }
     fn fault(&self) -> Option<Fault> {
-        self.node.as_ref().and_then(|(node, _)| node.fault()).or_else(|| self.refused.clone().map(|(_, why)| Fault::Process(why)))
+        self.node.as_ref().and_then(|(node, _)| node.fault()).or_else(|| self.refused.values().next().cloned().map(Fault::Process))
     }
     fn run(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
         let mut ticked = Ticked::default();

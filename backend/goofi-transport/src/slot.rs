@@ -12,11 +12,13 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use goofi_core::Data;
 
-/// What crosses a wire: the frame as the node made it, or a GOOF frame a producer encoded on
-/// purpose — the 8-bit texture tap, the one case where the bytes are the product.
+/// What crosses a wire: the frame as the node made it, or one that a producer made for the viewers
+/// alone and no node takes. That is a smaller frame, or a GOOF frame in their 8 bits, the one case
+/// where the bytes are the product.
 #[derive(Clone, Debug)]
 pub enum Payload {
     Data(Data),
+    View(Data),
     Wire(bytes::Bytes),
 }
 

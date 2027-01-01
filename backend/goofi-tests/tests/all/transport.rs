@@ -3,7 +3,7 @@
 
 use goofi_core::Data;
 use goofi_graph::Uid;
-use goofi_tests::f32s;
+use goofi_tests::{f32s, Goofi};
 use goofi_transport::{output_service, service_base, Payload};
 
 /// This run's name scope.
@@ -43,6 +43,34 @@ fn a_slot_is_latest_wins_and_a_link_never_replays() {
     held.publish(Payload::Data(Data::number(3.0)));
     let mut late = hub.subscribe(&output_service(&base_of(Uid(1)), "held"));
     assert!(matches!(late.receive(), Some(Payload::Data(d)) if f32s(&d) == [3.0]), "a held slot replays its newest frame");
+}
+
+/// A frame made for the viewers alone, smaller or in their 8 bits, can be on its way while a wire is
+/// made: the node behind that wire takes none, and keeps the frame it holds.
+#[test]
+fn a_node_takes_no_frame_that_was_made_for_the_viewers() {
+    let g = Goofi::new();
+    // A source that never runs: this test is what publishes on its slot.
+    let (silent, echo) = (g.add("_TestSetupFail"), g.add("_TestEcho"));
+    g.link(silent, "out", echo, "input");
+    // Run by its own timer, so a run that takes nothing shows too.
+    g.set_param(echo, "common", "autotrigger", 1.0);
+    let slot = goofi_tests::hub().publisher(&goofi_bridge::output_service_of(&g.state.graph(), silent, "out"), false);
+    let probe = g.probe(echo, "out");
+    let holds = |want: f32| g.until("the node to take a frame", |_| probe.latest().filter(|d| f32s(d) == [want]));
+    g.until("the node to read the slot", |_| (slot.readers() > 0).then_some(()));
+    slot.publish(Payload::Data(Data::number(1.0)));
+    holds(1.0);
+    let encoded = goofi_codec::encode(&Data::number(3.0)).unwrap();
+    for theirs in [Payload::View(Data::number(2.0)), Payload::Wire(encoded.into())] {
+        slot.publish(theirs);
+        // The first run from here can be under way already, and the second starts after it.
+        let from = probe.count();
+        g.until("two more runs", |_| (probe.count() > from + 1).then_some(()));
+        assert_eq!(f32s(&probe.latest().unwrap()), [1.0], "the node still holds its own frame");
+    }
+    slot.publish(Payload::Data(Data::number(4.0)));
+    holds(4.0);
 }
 
 /// The env var that turns this binary into the child below. Its value is irrelevant.

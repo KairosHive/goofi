@@ -282,7 +282,9 @@ pub struct Cx<'a> {
 pub enum Out<'a> {
     /// A frame for the wire alone.
     Wire(&'a Data),
-    /// A GOOF frame already encoded, for the wire alone: the 8-bit texture tap.
+    /// A frame made for the viewers alone, which no node takes: one of their size.
+    View(&'a Data),
+    /// A GOOF frame already encoded, for the viewers alone: the 8-bit texture tap.
     Bytes(bytes::Bytes),
     /// A frame for the wire and, while the slot is armed, its recording.
     Frame(&'a Data),
@@ -624,7 +626,7 @@ struct Runtime<E: Executor> {
 fn taken(payload: Payload) -> Option<Data> {
     match payload {
         Payload::Data(frame) => Some(frame),
-        Payload::Wire(_) => None,
+        Payload::View(_) | Payload::Wire(_) => None,
     }
 }
 
@@ -999,6 +1001,7 @@ impl<E: Executor> Runtime<E> {
             let Some(port) = outs.get(i) else { return };
             let (wire, record) = match out {
                 Out::Wire(frame) => (Some(Payload::Data(frame.clone())), None),
+                Out::View(frame) => (Some(Payload::View(frame.clone())), None),
                 Out::Bytes(bytes) => (Some(Payload::Wire(bytes)), None),
                 Out::Frame(frame) => (Some(Payload::Data(frame.clone())), Some(frame.clone())),
                 Out::Record(frame) => (None, Some(frame)),
