@@ -84,7 +84,7 @@ function Round([string]$label) {
     Try-Run "$label, rustc" { & $realrustc -vV }
     Start-Sleep -Seconds 3
     $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3076, 3077, 3091, 3092; StartTime = $t } -ErrorAction SilentlyContinue)
-    Say "---- $label: $($found.Count) CodeIntegrity events ----"
+    Say "---- ${label}: $($found.Count) CodeIntegrity events ----"
     $found | ForEach-Object { $d = @{}; foreach ($x in ([xml]$_.ToXml()).Event.EventData.Data) { $d[[string]$x.Name] = [string]$x.'#text' }; "$($_.Id) $(Split-Path -Leaf ([string]$d['File Name'])) by $(Split-Path -Leaf ([string]$d['Process Name'])) policy=$($d['PolicyName'])" } | Group-Object | Sort-Object Count -Descending | Select-Object -First 70 | ForEach-Object { Say "    x$($_.Count) $($_.Name)" }
 }
 function Mode {
