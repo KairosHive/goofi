@@ -3407,7 +3407,8 @@ impl Graph {
             let declared = self.default_params_of(&rec.type_id)?;
             rec.params.retain(|group, names| {
                 names.retain(|name, _| {
-                    let kept = declared.get(group).is_some_and(|g| g.contains_key(name));
+                    // `name[i]` is one element of a vector param, which carries a source of its own.
+                    let kept = goofi_core::node::param_dim(&declared, group, name).is_some();
                     if !kept {
                         warnings.push(format!("{key}: `{group}/{name}` is not a param of {}, dropped", rec.type_id));
                     }

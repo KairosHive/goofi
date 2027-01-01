@@ -4,6 +4,7 @@
 	import { FS_SORTS, getControl, type DirListing, type FsEntry, type FsRoot, type FsSort } from '#lib/api/control.ts';
 	import { downloadPatch, patchStem } from '#lib/api/patchFile.ts';
 	import { errorText } from '#lib/stores/notify.svelte.ts';
+	import { leave } from '#lib/stores/leave.svelte.ts';
 	import { Bar, Button, ConfirmDialog, Dialog, EmptyState, Icon, IconButton, Progress, ScrollArea, TextInput } from '#lib/ui/index.ts';
 	import { onMount, untrack } from 'svelte';
 
@@ -25,6 +26,7 @@
 	}: Props = $props();
 
 	const g = graph();
+	const unsaved = leave();
 	let cwd = $state('');
 	let parent = $state<string | null>(null);
 	let entries = $state<FsEntry[]>([]);
@@ -63,8 +65,13 @@
 		failure = null;
 		working = null;
 	}
+	/** Run a pick. A load replaces the open patch, so unsaved work there is asked about first. */
+	async function guarded(task: () => Promise<void>): Promise<void> {
+		if (mode === 'load' && !(await unsaved.confirm())) return;
+		await run(task);
+	}
 	function pick(path: string, overwrite?: boolean): void {
-		void run(() => onPick(path, overwrite));
+		void guarded(() => onPick(path, overwrite));
 	}
 
 	// The order is this viewer's own convenience, so it lives in the browser, best-effort.
@@ -337,7 +344,7 @@
 							const file = input.files?.[0];
 							// Cleared first: else picking the same file twice fires no second `change`.
 							input.value = '';
-							if (file) void run(() => onFilePick(file));
+							if (file) void guarded(() => onFilePick(file));
 						}}
 					/>
 				{/if}

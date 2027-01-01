@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use goofi_runtime::python::inproc::PyExprEvaluator;
-use goofi_tests::{f32s, hex, j, number, Goofi};
+use goofi_tests::{f32s, hex, j, number, Goofi, Viewer};
 
 fn time(g: &Goofi) -> f64 {
     number(g, "clock.time")
@@ -86,4 +86,35 @@ fn the_position_pauses_jumps_and_restarts_and_the_run_time_goes_on() {
     assert!(time(&g) < 50.0, "the position began again");
     assert!(g.call("clock set", j!({}))["section"].is_null(), "a section is of the patch that was");
     assert_eq!((number(&g, "clock.from"), number(&g, "clock.to")), (0.0, 0.0), "and the variables with it");
+}
+
+/// The position is a functional: a viewer of `clock.time` is served its value at each tick, which
+/// the reducer works out with the patch's evaluator. A snapshot reads the same slot under the
+/// graph. Neither waits on the other, so every read answers while the viewer watches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_of_the_position_answers_while_a_viewer_watches_it() {
+    let g = Goofi::new();
+    g.graph().set_evaluator(Arc::new(PyExprEvaluator::new().unwrap()));
+    let base = g.serve().await;
+    let mut viewer = Viewer::open(&base, "variables", "clock.time").await;
+    viewer.decoded().await;
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    let got = g.call("node snapshot", j!({ "output": "variables/clock.time" }));
+                    assert!(got.is_object(), "{got}");
+                }
+            });
+        }
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                for _ in 0..200 {
+                    viewer.frame().await;
+                }
+            })
+        });
+        done.store(true, std::sync::atomic::Ordering::Release);
+    });
 }

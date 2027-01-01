@@ -525,22 +525,28 @@ fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, d
             }
             // A functional is a function of the time: the viewers see its value now, and a serve
             // stays owed each tick while one is held, because its value moves with no frame arriving.
-            let live = latest.lock().as_ref().is_some_and(|d| d.as_functional().is_some());
-            let held = match (&made, latest.lock().clone()) {
+            // Each lock is taken in a statement of its own, which lets it go: a snapshot reads
+            // `latest` under the graph, so the graph is never asked for while `latest` is held.
+            let frame = latest.lock().clone();
+            let live = frame.as_ref().is_some_and(|d| d.as_functional().is_some());
+            let held = match (&made, frame) {
                 (Some(_), _) | (None, None) => None,
                 (None, Some(d)) if d.as_functional().is_none() => Some(d),
-                (None, Some(d)) => match graph.lock().evaluator().map(|ev| goofi_core::node::at(&*ev, &d, time.position(), (0.0, 1.0))) {
-                    Some(Ok(v)) => Some(v),
-                    Some(Err(e)) => {
-                        goofi_supervisor::log::record(goofi_supervisor::log::Source::component("reducer"), goofi_supervisor::log::Level::Error, None, format!("{door}: {}", e.0));
-                        pending = false;
-                        continue;
+                (None, Some(d)) => {
+                    let evaluator = graph.lock().evaluator();
+                    match evaluator.map(|ev| goofi_core::node::at(&*ev, &d, time.position(), (0.0, 1.0))) {
+                        Some(Ok(v)) => Some(v),
+                        Some(Err(e)) => {
+                            goofi_supervisor::log::record(goofi_supervisor::log::Source::component("reducer"), goofi_supervisor::log::Level::Error, None, format!("{door}: {}", e.0));
+                            pending = false;
+                            continue;
+                        }
+                        None => {
+                            pending = false;
+                            continue;
+                        }
                     }
-                    None => {
-                        pending = false;
-                        continue;
-                    }
-                },
+                }
             };
             // What a frame says and its stamps go each when its own hash moved, so a repeat goes as
             // stamps or not at all — unless a joiner, a leaver, a spec or a re-offer asked for it.
