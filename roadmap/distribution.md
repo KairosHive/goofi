@@ -113,7 +113,7 @@ The node path. A prototype of each item is on the study branch.
 Release and install. The distribution, its installer and the release workflow are in goofi.
 
 - The distribution today: the runtime library and the libraries of the shipped nodes are files
-  of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
+  of it. It holds what goofi cannot make again, and a start writes nothing into it:
   the Python installs and environments, their bytecode and the caches are in the home's runtime,
   made at a start. The first start in a home fetches the two Pythons (uv's release host,
   then GitHub; on Windows NuGet, with the `curl` and `tar` of Windows), and the first start of
@@ -166,7 +166,8 @@ Owner decisions. The study branch gives the reasons and, where it has one, a rec
 - The Python packages of the node bundles under Smart App Control, which blocked most of their
   files (measured). Either the release signs and serves the wheels of the pinned closure (157
   packages on Windows, a host for them, and the legal review of NDI and the others), or goofi
-  reports those nodes as unavailable on such a PC.
+  reports those nodes as unavailable on such a PC. Until then an install of other packages
+  can also put PyPI's numpy in the place of the signed one.
 - A door for Windows with no Git Bash: its own programs carry no signature, and Smart App
   Control blocked them in three rounds of four (measured).
 - Crash isolation: a node that the user edits runs in process, or in the hosted child.

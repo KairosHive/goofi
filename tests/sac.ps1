@@ -81,9 +81,9 @@ try {
     citool.exe --update-policy "$work\$id.cip" -json
     # The policy rules from the moment that the unsigned program does not run (asked for its
     # help, which changes nothing), and the refusal is the policy's when Windows records the block.
-    $unsigned = { Blocked $args[0] | Where-Object { $_ -like '*\goofi-unsigned.exe' } }
+    $refusal = { Blocked $args[0] | Where-Object { $_ -like '*\goofi-unsigned.exe' } }
     if (-not (Wait-For { -not (Boot "$root\goofi-unsigned.exe" 'help') })) { Stop-Gate 'the policy let the unsigned program run: it rules nothing' }
-    if (-not (Wait-For { & $unsigned $since })) { Stop-Gate 'the unsigned program did not start, and Windows recorded no block of it' }
+    if (-not (Wait-For { & $refusal $since })) { Stop-Gate 'the unsigned program did not start, and Windows recorded no block of it' }
     'sac: the policy refuses the unsigned program'
     foreach ($start in 1..5) {
         Add-Content "$custom\PluginNumber.rs" "// start $start"
@@ -109,7 +109,7 @@ try {
     }
     # A last refusal marks the end: what Windows recorded before it is all there when it is.
     $end = Get-Date
-    if ((Boot "$root\goofi-unsigned.exe" 'help') -or -not (Wait-For { & $unsigned $end })) { Stop-Gate 'the policy did not refuse the unsigned program at the end' }
+    if ((Boot "$root\goofi-unsigned.exe" 'help') -or -not (Wait-For { & $refusal $end })) { Stop-Gate 'the policy did not refuse the unsigned program at the end' }
     $blocked = Blocked $since | Where-Object { $_ -notlike '*\goofi-unsigned.exe' } | Sort-Object -Unique
     if ($blocked) { Stop-Gate "Windows blocked: $($blocked -join '; ')" }
     'sac: passed'
