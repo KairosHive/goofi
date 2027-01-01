@@ -110,7 +110,7 @@ B bindings, K plugin params.
   referrers of what moved, as a param's binding is.
 - The settle builds the view for every leaf and resolves every link, a second time inside `diff`.
 - Indexes kept on the snapshot's pointers, where a call walks today: `uid_by_name` and
-  `name_taken`, `library_entries` (O(T²) per scan), the link scans in `stub_feed`, `port_inner`
+  `name_taken`, `library_entries` (O(T²) per scan), the link scans in `stub_feed`
   and `add_link`, `ports_of` and `scope_members`, the re-parse of every expression in a rename,
   `has_group` and `claim` per machine, `feed_decls`, the `retain` sweep in `Hub::entry`.
 - `Graph::epoch` is one counter for the whole graph: a knob drag reads as "the graph moved" to

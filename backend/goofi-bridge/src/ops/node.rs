@@ -106,14 +106,14 @@ op!(NodesPaste, "nodes paste", 0, NodesPasteArgs {
     pub pos: Option<[f64; 2]>,
     pub inst_id: Option<NodeRef>,
 },
-    "Add a `nodes copy` fragment on FRESH uids and fresh names, so it lands beside whatever it was copied from rather than colliding with it. `pos` shifts the whole fragment by that offset; `inst_id` puts its roots inside that sub-patch, absent = root. A record naming a scope that is IN the fragment keeps the shape it was copied with. Every input keeps its cable: a source in the fragment is its copy, a source outside is the original node. An outside cable is dropped in another patch, or where the target sub-patch cannot reach its source. One command, so it is one undo step.",
+    "Add a `nodes copy` fragment on FRESH uids and fresh names, so it lands beside whatever it was copied from rather than colliding with it. `pos` shifts the whole fragment by that offset; `inst_id` puts its roots inside that sub-patch, absent = root. A record naming a scope that is IN the fragment keeps the shape it was copied with. Every input keeps its cable: a source in the fragment is its copy, a source outside is the original node. An outside cable is dropped in another patch, or where the target sub-patch cannot reach its source. A boundary port copied without its sub-patch lands as a port of `inst_id`, and is dropped at the root, where there is no sub-patch for it to be a port of. One command, so it is one undo step.",
     "{rename: {old_uid: new_uid}, warnings: string[]} — every record's uid in the fragment mapped to the one it was created at, and what the paste dropped");
 
 op!(NodesGroup, "nodes group", 1, NodesGroupArgs {
     pub nodes: Vec<NodeRef>,
     pub pos: Option<[f64; 2]>,
 },
-    "Collapse nodes into a new sub-patch, returning it. `nodes` must share one scope, and one of them may itself be a sub-patch. Every wire that ends up CROSSING the new boundary mints a port to carry it, so nothing is disconnected and nothing stops running; a wire buried in a nested member mints a port there too, so it can reach the new boundary.",
+    "Collapse nodes into a new sub-patch, returning it. `nodes` must share one scope, and one of them may itself be a sub-patch. Every stream that ends up CROSSING the new boundary gets a port to carry it, so nothing is disconnected and nothing stops running: one port per member output, whatever it feeds outside, and one per wire coming in, so a multi input keeps every wire and its wire order. A boundary port among `nodes` stays a port of the sub-patch it is in. `pos` places the sub-patch; absent, it takes the middle of its members.",
     "{name, inst_id} — the sub-patch as born; `name` is what every op takes, `inst_id` the uid behind it");
 
 op!(NodesArrange, "nodes arrange", 0, NodesArrangeArgs {
@@ -125,16 +125,31 @@ op!(NodesArrange, "nodes arrange", 0, NodesArrangeArgs {
 op!(NodesUngroup, "nodes ungroup", 1, NodesUngroupArgs {
     pub subpatch: NodeRef,
 },
-    "Dissolve a sub-patch, returning its members to the parent scope. Its ports go with it and every wire they carried stands, because a port keeps its wire against the node behind it. A port of an ENCLOSING sub-patch that exposed one of these follows down onto what it exposed.",
+    "Dissolve a sub-patch, returning its members to the parent scope. Its ports go with it, and the two halves of every wire they carried are one wire again, in the place it held in its input's wire order; a wire that ran straight through, from an IN port to an OUT port, is joined across both. A panel that showed the sub-patch or one of its ports shows nothing.",
     "{ok: true}");
 
 op!(LinkAdd, "link add", 2, LinkAddArgs {
     pub from: Endpoint,
     pub to: Endpoint,
+    pub at: Option<u32>,
+    pub convert: Option<bool>,
+    pub pos: Option<[f64; 2]>,
 },
-    "Wire `from` (an output, as `node/slot`) to `to` (an input). Refuses a dtype mismatch, naming both ends; refuses an end that names no node — so a reply means the wire is really there.\n\n\
-                   A link never crosses a sub-patch boundary, and the two acts that look like it are ordinary links in different scopes. From the OUTSIDE you wire a node to the sub-patch's facade, naming a port's uid as the slot; the wire is stored against the PORT, whether or not anything is behind it yet. From the INSIDE you wire a port to a member, both of them in that sub-patch. A port carries one slot, `value`, on both of its sides.",
-    "{from, to, dtype} — the wire as made, both ends named, with a facade endpoint resolved to the PORT it named.");
+    "Wire `from` (an output, as `node/slot`) to `to` (an input). Refuses a dtype mismatch, naming both ends; refuses an end that names no node — so a reply means the wire is really there. An input takes one wire, and a second one replaces the first; a MULTI input takes many, and hands its node their frames in WIRE ORDER, the order they were connected in. `at` places the wire in that order, counted from 0 — naming a wire that is already there moves it to `at`, and without `at` such a wire is left where it is.\n\n\
+                   A bare wire joins two slots of one dtype. `--convert` lets a wire between two PLANES through: ARRAY, AUDIO and TEXTURE each have a seam node on the other two engines (`audio:SignalIn`, `graphics:AudioIn`, …), and the manager adds that node at `pos`, or between the two ends, and wires through it.\n\n\
+                   A link never crosses a sub-patch boundary, and the two acts that look like it are ordinary links in different scopes. From the OUTSIDE you wire a node to the sub-patch's facade, naming a port by its name or uid as the slot; the wire is stored against the PORT, whether or not anything is behind it yet. From the INSIDE you wire a port to a member, both of them in that sub-patch. A port carries one slot, `value`, on both of its sides, and one wire on its fed side.",
+    "{from, to, dtype, at, converter?} — the wire as made, both ends named, with a facade endpoint resolved to the PORT it named; `at` is its place in the input's wire order; `converter` names the seam node a `--convert` added.");
+
+op!(LinkMove, "link move", 2, LinkMoveArgs {
+    pub from: Endpoint,
+    pub to: Endpoint,
+    pub new_from: Option<Endpoint>,
+    pub new_to: Option<Endpoint>,
+    pub convert: Option<bool>,
+    pub pos: Option<[f64; 2]>,
+},
+    "Move the wire `from` → `to` onto another output (`new_from`), another input (`new_to`), or both, as one act. A wire that keeps its input keeps its place in that input's wire order, so putting a node into a wire, or swapping its source, does not reorder a multi input; on a new input it is last, and an input that takes one wire gives up the one it held. `--convert` and `pos` are `link add`'s. Refuses a wire that is not there.",
+    "{from, to, at, converter?} — the wire as it now stands");
 
 op!(LinkRemove, "link remove", 2, LinkRemoveArgs {
     pub from: Endpoint,
@@ -500,7 +515,7 @@ impl WriteOp for NodesPaste {
         let scope = a.inst_id.map(|s| s.resolve(&tx.g)).transpose()?;
         let mut fragment: goofi_graph::doc::Fragment = serde_json::from_value(a.doc).map_err(|e| format!("doc: {e}"))?;
         let mut warnings;
-        (fragment.doc, warnings) = tx.g.admit(fragment.doc)?;
+        (fragment.doc, warnings) = tx.g.admit(fragment.doc, scope)?;
         let rename = tx.g.import_fragment(&fragment.doc, scope, a.pos.unwrap_or([0.0, 0.0]))?;
         warnings.extend(tx.g.link_inputs(&fragment, &rename));
         Ok(json!({ "rename": rename, "warnings": warnings }))
@@ -511,7 +526,8 @@ impl WriteOp for NodesGroup {
     const LABEL: &str = "Group nodes";
     fn run(tx: &mut Txn, a: NodesGroupArgs) -> Result<Value, String> {
         let uids = NodeRef::resolve_all(&a.nodes, &tx.g)?;
-        let inst = tx.g.group_nodes(&uids, a.pos.unwrap_or([0.0, 0.0]))?;
+        let pos = a.pos.unwrap_or_else(|| goofi_graph::canvas::middle(&tx.g, &uids));
+        let inst = tx.g.group_nodes(&uids, pos)?;
         Ok(json!({ "name": named(&tx.g, inst), "inst_id": inst.to_hex() }))
     }
 }
@@ -540,53 +556,82 @@ impl WriteOp for NodesUngroup {
     }
 }
 
-/// Resolve a link endpoint AND refuse one that names nothing wirable — the check a caller-initiated
-/// `add_link` gets and a REPLAY does not, since a replay must converge rather than wedge the stack.
-fn wirable_endpoint(g: &Graph, uid: Uid, slot: &str, which: &str) -> Result<(Uid, String), String> {
-    let (node, slot) = g.normalise(uid, slot);
+/// A link endpoint, resolved: a facade address folded onto the port it names, by name or by uid.
+/// Refuses one that names nothing a wire can end at — the check a caller-initiated wire gets and a
+/// REPLAY does not, since a replay must converge rather than wedge the stack.
+fn wirable_endpoint(g: &Graph, end: &Endpoint, which: &str) -> Result<(Uid, String), String> {
+    let (uid, slot) = end.resolve(g, which)?;
+    let (node, slot) = g.normalise(uid, &slot);
     if g.wirable(node) {
         return Ok((node, slot));
     }
-    // A FACADE is a node that exists and simply has no slot by that name — saying it names nothing
+    // A FACADE is a node that exists and simply has no port by that name — saying it names nothing
     // sends a caller looking for the wrong mistake.
-    match g.is_facade(uid) {
-        true => Err(format!("`{which}` names sub-patch {} — name one of its ports as the slot", uid.to_hex())),
-        false => Err(format!("`{which}` names no node in this patch: {}", uid.to_hex())),
+    if g.is_facade(uid) {
+        let ports: Vec<String> = g.ports_of(uid).into_iter().map(|p| named(g, p)).collect();
+        return Err(format!("`{which}`: sub-patch `{}` has no port `{slot}` — it has: {}", named(g, uid), ports.join(", ")));
     }
+    Err(format!("`{which}` names no node in this patch: {}", uid.to_hex()))
+}
+
+/// A wire as its op answers it: both ends named, its place in the input's order, its converter.
+fn wire_reply(g: &Graph, (a, so): (Uid, &str), (b, si): (Uid, &str), via: Option<Uid>) -> Value {
+    let mut reply = json!({
+        "from": format!("{}/{so}", named(g, a)),
+        "to": format!("{}/{si}", named(g, b)),
+    });
+    // With a converter the wire that reaches `to` leaves the converter, so its place is read there.
+    let at = g.wires_into(b, si).iter().position(|l| match via {
+        Some(via) => l.node_out == via,
+        None => l.node_out == a && l.slot_out == so,
+    });
+    reply["at"] = json!(at);
+    if let Some(via) = via {
+        reply["converter"] = json!({ "uid": via.to_hex(), "name": named(g, via) });
+    }
+    reply
 }
 
 impl WriteOp for LinkAdd {
     const LABEL: &str = "Connect";
     fn run(tx: &mut Txn, a: LinkAddArgs) -> Result<Value, String> {
-        let (a_uid, so) = a.from.resolve(&tx.g, "from")?;
-        let (b_uid, si) = a.to.resolve(&tx.g, "to")?;
-        let (a_uid, so) = wirable_endpoint(&tx.g, a_uid, &so, "from")?;
-        let (b_uid, si) = wirable_endpoint(&tx.g, b_uid, &si, "to")?;
-        // The exact wire already there is the idempotent no-op.
-        if !tx.g.has_link(a_uid, &so, b_uid, &si) {
-            tx.g.add_link(a_uid, &so, b_uid, &si)?;
-        }
-        // The wire AS MADE, not as named: a boundary endpoint resolves to its inner leaf, and the
-        // agreed dtype gates the next link to this output.
+        let (a_uid, so) = wirable_endpoint(&tx.g, &a.from, "from")?;
+        let (b_uid, si) = wirable_endpoint(&tx.g, &a.to, "to")?;
+        let convert = a.convert.unwrap_or(false).then_some(a.pos);
+        let via = tx.g.wire((a_uid, &so), (b_uid, &si), a.at.map(|n| n as usize), convert)?;
+        // The agreed dtype gates the next link to this output.
         let dtype = vocab::output_slots(&tx.g, a_uid)
             .into_iter()
             .find(|(key, _, _)| *key == so)
             .map(|(_, _, dtype)| dtype);
-        Ok(json!({
-            "from": format!("{}/{so}", named(&tx.g, a_uid)),
-            "to": format!("{}/{si}", named(&tx.g, b_uid)),
-            "dtype": dtype,
-        }))
+        let mut reply = wire_reply(&tx.g, (a_uid, &so), (b_uid, &si), via);
+        reply["dtype"] = json!(dtype);
+        Ok(reply)
+    }
+}
+
+impl WriteOp for LinkMove {
+    const LABEL: &str = "Move cable";
+    fn run(tx: &mut Txn, a: LinkMoveArgs) -> Result<Value, String> {
+        let (a_uid, so) = wirable_endpoint(&tx.g, &a.from, "from")?;
+        let (b_uid, si) = wirable_endpoint(&tx.g, &a.to, "to")?;
+        if a.new_from.is_none() && a.new_to.is_none() {
+            return Err("`link move` needs `new_from`, `new_to`, or both".into());
+        }
+        let (c_uid, co) = a.new_from.map(|e| wirable_endpoint(&tx.g, &e, "new_from")).transpose()?.unwrap_or((a_uid, so.clone()));
+        let (d_uid, di) = a.new_to.map(|e| wirable_endpoint(&tx.g, &e, "new_to")).transpose()?.unwrap_or((b_uid, si.clone()));
+        let convert = a.convert.unwrap_or(false).then_some(a.pos);
+        let via = tx.g.move_link((a_uid, &so, b_uid, &si), (c_uid, &co), (d_uid, &di), convert)?;
+        Ok(wire_reply(&tx.g, (c_uid, &co), (d_uid, &di), via))
     }
 }
 
 impl WriteOp for LinkRemove {
     const LABEL: &str = "Disconnect";
     fn run(tx: &mut Txn, a: LinkRemoveArgs) -> Result<Value, String> {
+        // No wirable check: an end that names nothing has no wire, which is the answer.
         let (a_uid, so) = a.from.resolve(&tx.g, "from")?;
         let (b_uid, si) = a.to.resolve(&tx.g, "to")?;
-        let (a_uid, so) = tx.g.normalise(a_uid, &so);
-        let (b_uid, si) = tx.g.normalise(b_uid, &si);
         // Idempotent for the same reason `node remove` is, and answered the same way.
         let existed = tx.g.has_link(a_uid, &so, b_uid, &si);
         if existed {

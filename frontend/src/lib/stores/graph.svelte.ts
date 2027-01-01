@@ -416,6 +416,14 @@ export class GraphStore {
 		await this.ctl.call('link remove', linkEndpoints(link), step);
 	}
 
+	/** Run the calls of one cable gesture as ONE command: whole or not at all, one settled
+	 * decision, one undo step. Answers, per call, the converter the manager placed, else null. */
+	async editCables(ops: { op: string; payload: Record<string, unknown> }[], step?: Step): Promise<(string | null)[]> {
+		if (ops.length === 0) return [];
+		const replies = await this.ctl.call<({ converter?: { uid: string } } | null)[]>('compound', { ops }, step);
+		return ops.map((_, i) => replies?.[i]?.converter?.uid ?? null);
+	}
+
 	/** One step of a drag on a param: the value moves everywhere, the history keeps nothing yet. */
 	previewParam(node: string, group: string, name: string, value: unknown): void {
 		this.ctl.preview(`param ${node} ${group}/${name}`, 'node param edit', { node, param: `${group}/${name}`, value });

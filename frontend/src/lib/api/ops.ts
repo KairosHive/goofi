@@ -33,6 +33,7 @@ export type OpName =
 	| 'nodes ungroup'
 	| 'nodes arrange'
 	| 'link add'
+	| 'link move'
 	| 'link remove'
 	| 'variable list'
 	| 'variable entry add'
@@ -125,6 +126,7 @@ export const WRITE_OPS: ReadonlySet<OpName> = new Set([
 	'nodes ungroup',
 	'nodes arrange',
 	'link add',
+	'link move',
 	'link remove',
 	'variable entry add',
 	'variable entry edit',

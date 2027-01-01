@@ -520,6 +520,13 @@ html[data-drag] :disabled {
 	stroke: var(--warning);
 	filter: drop-shadow(0 0 4px var(--warning));
 }
+/* The number a cable carries in the wire order of a multi input. */
+.svelte-flow .svelte-flow__edge-label {
+	padding: 0 var(--space-2);
+	border-radius: var(--radius-sm);
+	color: var(--text-dim);
+	background: var(--surface-2);
+}
 .svelte-flow__attribution {
 	display: none;
 }

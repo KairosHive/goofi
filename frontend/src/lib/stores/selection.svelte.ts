@@ -101,15 +101,16 @@ class SelectionStore {
 	}
 
 	/** A click adds rather than replaces on a modifier OR while multi-select mode is on; folded in
-	 * here, not at each call site, so no caller can forget the mode. */
+	 * here, not at each call site, so no caller can forget the mode. A click that replaces takes
+	 * the selected cables with the nodes, as a click on a cable takes the nodes. */
 	clickNode(panelId: string, name: string, modifier: boolean): void {
 		const cur = this.sel(panelId);
-		const nodes = modifier || this.multiSelect ? toggled(cur.nodes, name) : new Set([name]);
-		this.write(panelId, { nodes, edges: cur.edges });
+		const adds = modifier || this.multiSelect;
+		this.write(panelId, { nodes: adds ? toggled(cur.nodes, name) : new Set([name]), edges: adds ? cur.edges : new Set() });
 	}
 
 	selectNodes(panelId: string, names: Iterable<string>): void {
-		this.write(panelId, { nodes: new Set(names), edges: this.sel(panelId).edges });
+		this.write(panelId, { nodes: new Set(names), edges: new Set() });
 	}
 
 	/** Replace both node and edge selection at once (NavContext restore). */

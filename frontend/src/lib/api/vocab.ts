@@ -249,6 +249,11 @@ export const boundaryType = (type: string): BoundaryTypeInfo | undefined =>
 export const FEEDS: ReadonlySet<string> = new Set(['ARRAY>ARRAY', 'STRING>STRING', 'TABLE>TABLE', 'AUDIO>AUDIO', 'TEXTURE>TEXTURE']);
 export const feeds = (out: SlotDtype, into: SlotDtype): boolean => FEEDS.has(`${out}>${into}`);
 
+/** The seam node that carries one kind onto the plane of another, by `from>into`: what
+*  `link add --convert` wires through when the library has it. */
+export const SEAMS: Readonly<Record<string, string>> = { 'ARRAY>AUDIO': 'audio:SignalIn', 'ARRAY>TEXTURE': 'graphics:SignalIn', 'AUDIO>ARRAY': 'signal:AudioIn', 'AUDIO>TEXTURE': 'graphics:AudioIn', 'TEXTURE>ARRAY': 'signal:GraphicsIn', 'TEXTURE>AUDIO': 'audio:GraphicsIn' };
+export const seamType = (from: SlotDtype, into: SlotDtype): string | undefined => SEAMS[`${from}>${into}`];
+
 /** The kind a slot of each dtype opens with, before a viewer has stored one of its own. */
 export const DEFAULT_KIND: Record<SlotDtype, ViewerKind> = {
 	ARRAY: 'line',

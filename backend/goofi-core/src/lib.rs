@@ -814,6 +814,17 @@ impl SlotType {
         }
     }
 
+    /// The plane a kind lives on, as `(engine, name)`: the engine that takes it, and the word its
+    /// seam nodes carry. `None` for a kind that every plane reads as it is.
+    pub fn plane(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            SlotType::Array => Some(("signal", "Signal")),
+            SlotType::Audio => Some(("audio", "Audio")),
+            SlotType::Texture => Some(("graphics", "Graphics")),
+            SlotType::String | SlotType::Table => None,
+        }
+    }
+
     /// Whether a frame of this kind is a value a param reads. Samples and a picture are not: an
     /// expression reads such an output on its own plane alone.
     pub fn is_value(self) -> bool {
@@ -823,6 +834,13 @@ impl SlotType {
     pub fn from_name(name: &str) -> Option<SlotType> {
         Self::ALL.into_iter().find(|t| t.name() == name)
     }
+}
+
+/// The type of the seam node that carries a frame of kind `from` onto the plane of `into`:
+/// `<engine of into>:<Plane of from>In`. `None` where the two share a plane or have none.
+pub fn seam_type(from: SlotType, into: SlotType) -> Option<String> {
+    let ((_, name), (engine, _)) = (from.plane()?, into.plane()?);
+    (from != into).then(|| format!("{engine}:{name}In"))
 }
 
 crate::vocabulary! {
