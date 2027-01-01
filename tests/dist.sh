@@ -9,7 +9,7 @@
 # start fetches the two Pythons and numpy into the home: the gate needs the network. It runs no
 # decoy, reads no site-packages of the user, leaves no directory of those tools in the home, and
 # keeps no cache entry that its last run did not use. It writes nothing into the distribution.
-# The installer then updates it, with no answer, and it starts again in a home that
+# The installer then updates it, at the row in brackets, and it starts again in a home that
 # `GOOFI_HOME` names, where it makes everything anew. The installer then removes it: the
 # program, its place on PATH and what goofi made in its home go, and the user's files stay.
 #
@@ -56,6 +56,16 @@ left() {
         *) found ;;
     esac
 }
+# On Windows a new terminal reads the PATH of this user, which the installer reads too: the
+# gate's answers must not reach a goofi of the user's own.
+case "$(uname -s)" in
+    Darwin | Linux) ;;
+    *)
+        { reg query 'HKCU\Environment' //v Path 2> /dev/null || :; } | tr -d '\r' | sed 's/^ *Path *REG_[A-Z_]* *//' | tr ';' '\n' | while IFS= read -r entry; do
+            [ -z "$entry" ] || [ ! -d "$(cygpath -u "$entry")/toolchain" ] || { echo "dist: a goofi is on this user's PATH ($entry): the gate does not run beside it" && exit 1; }
+        done
+        ;;
+esac
 # Row 1 and the directory, row 2 and the home, row 3: Install.
 printf '1\n%s\n2\n%s\n3\n' "$place" "$kept" | install
 dist=$(cd "$place" && pwd -P)
@@ -178,7 +188,7 @@ fi
 # what a start makes, goofi makes again: in a home that the variable names it starts as the
 # first time, now with the decoys of the user's site-packages in place, and writes nothing
 # into the home of before.
-chmod -R u+w "$dist" && echo 0 > "$dist/version" && install < /dev/null
+chmod -R u+w "$dist" && echo 0 > "$dist/version" && echo | install
 other=$home/other && mkdir "$other" && cp -R "$kept/custom" "$other/custom" && touch "$home/held"
 if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$dist && goofi GOOFI_HOME="$other" GOOFI_BOOT_ONLY=1 goofi --headless > "$other/boot.log" 2>&1 < /dev/null) \
     || ! grep -q "Creating the Python" "$other/boot.log" || ! grep -q "node types:.*signal:DistPython" "$other/boot.log" || [ -n "$(find "$kept" -newer "$home/held")" ]; then

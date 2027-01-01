@@ -5,15 +5,19 @@
 #
 # It finds the goofi that is installed and shows one screen. With none, the screen holds the
 # settings of a new install: the directory of the program and goofi's home. With one, it
-# offers an update, where the release page has a newer version, and a removal. Each row has a number. A person moves with the arrow keys and presses
-# Enter, or types the number of a row and Enter. An agent or a script answers with the same
-# numbers, one line for each answer, on standard input,
+# offers an update, where the release page has a newer version, and a removal. Each row has a
+# number, and a number and Enter choose that row. It takes no option.
+#
+# A person answers at the terminal, where the arrow keys move too. An agent or a script gives
+# the same answers as lines on standard input, one for each question, and reads the same
+# screens as plain text:
 #
 #   sh install.sh < answers
 #
-# and reads the same screens as plain text. It takes no option. With no terminal and no
-# answers, each screen takes its default row: a new install and an update go ahead, and
-# nothing is removed.
+# An empty line takes the row in brackets, and so does the end of the answers: a new install
+# and an update go ahead, and nothing is removed. A line that is no row of the screen stops
+# the script, and nothing is changed. With no answers on standard input and no terminal, each
+# screen takes its row in brackets (`sh install.sh < /dev/null`, or `curl ... | sh` in a job).
 #
 # goofi is in two places. The program is the release's archive for this system, the
 # distribution that `goofi-dist` wrote: this script unpacks it, puts its directory on the PATH
@@ -32,86 +36,119 @@ fail() {
     say "    $red$*$off" >&2
     exit 1
 }
-# A path as a screen shows it and as the settings hold it: under the user's home, from `~`.
-shown() { case $1 in "$HOME"/*) say "~${1#"$HOME"}" ;; *) say "$1" ;; esac; }
+# A directory as it is stored and compared: a `~` at its start is the user's home, it starts
+# at the root of the system and has no slash at its end, and Windows gets its own spelling.
+whole() {
+    case $1 in "~" | "~/"*) set -- "$HOME${1#"~"}" ;; esac
+    case $1 in /* | [A-Za-z]:*) ;; *) set -- "$PWD/$1" ;; esac
+    case $(uname -s) in
+        MINGW* | MSYS*) cygpath -m "$1" | sed 's|\(.\)/$|\1|' ;;
+        *) case $1 in / | *[!/]) say "$1" ;; *) say "${1%/}" ;; esac ;;
+    esac
+}
+# A path as a screen shows it: under the user's home, from `~`.
+shown() { case $1 in "$user"/*) say "~${1#"$user"}" ;; *) say "$1" ;; esac; }
 
-# The terminal takes one key at a time (`raw`), or a line that the person can correct (`cooked`).
-# A long line is cut there and not wrapped, so a screen keeps its count of lines.
-raw() { [ -z "$tui" ] || { stty -icanon -echo < /dev/tty && printf '\033[?7l'; }; }
-cooked() { [ -z "$tui" ] || { stty "$saved" < /dev/tty && printf '\033[?7h'; }; }
+# The terminal takes one key at a time and cuts a long line (`raw`), or takes a line that the
+# person can correct (`cooked`).
+raw() { [ -z "$tui" ] || { stty -icanon -echo min 1 time 0 < /dev/tty && printf '%s' "$escape[?7l" >&4; }; }
+cooked() { [ -z "$tui" ] || { stty "$saved" < /dev/tty && printf '%s' "$escape[?7h" >&4; }; }
 
-# One key of the person or the agent, in `pressed`: `up`, `down`, `enter`, a digit, or `end`
-# where the answers are over.
+# One key of the person at the terminal, in `pressed`: `up`, `down`, `enter`, the digit of a
+# row, `other`, or `gone` where the terminal answers no more.
 key() {
-    pressed=$(
-        dd bs=1 count=1 <&3 2> /dev/null
-        echo .
-    )
-    pressed=${pressed%.}
-    case $pressed in
-        '') pressed=end ;;
-        "$newline" | "$return") pressed=enter ;;
-        "$escape")
-            # An arrow is three bytes: the escape, a bracket and a letter.
-            case $(dd bs=1 count=2 <&3 2> /dev/null) in '[A') pressed=up ;; '[B') pressed=down ;; *) pressed=other ;; esac
+    code=$(dd bs=1 count=1 <&3 2> /dev/null | od -An -tu1 | tr -d ' \n')
+    case $code in
+        '') pressed=gone ;;
+        10 | 13) pressed=enter ;;
+        49 | 5[0-7]) pressed=$((code - 48)) ;;
+        27)
+            # An arrow is the escape and two more bytes, which are there at once: a tenth of a
+            # second tells the Escape key from it.
+            stty min 0 time 1 < /dev/tty
+            case $(dd bs=8 count=1 <&3 2> /dev/null) in '[A' | OA) pressed=up ;; '[B' | OB) pressed=down ;; *) pressed=other ;; esac
+            stty min 1 time 0 < /dev/tty
             ;;
+        *) pressed=other ;;
     esac
 }
 
-# Show a screen and take the choice of one row, in `choice`. `$1` is its title, `$2` the row
-# that Enter takes at the start and that the end of the answers takes, and each argument after
-# them is a row: one that starts with `-` cannot be chosen. At a terminal the screen stands in
-# place, and `erase` lines above it go first; as plain text it is printed again at each call.
-screen() {
-    title=$1 default=$2 && shift 2
-    at=$default
-    [ -z "$tui" ] || [ "$erase" = 0 ] || printf '\033[%dA\033[J' "$erase"
-    say "  $title" && say
-    block=$(($# + 3)) erase=0 drawn='' clear=${tui:+$escape[2K}
-    while :; do
-        [ -z "$tui" ] || [ -z "$drawn" ] || printf '\033[%dA' "$(($# + 1))"
-        if [ -n "$tui" ] || [ -z "$drawn" ]; then
-            number=0
-            for row in "$@"; do
-                number=$((number + 1))
-                case $row in
-                    -*) say "$clear    $dim$number  ${row#-}$off" ;;
-                    *) [ -n "$tui" ] && [ "$number" = "$at" ] && say "$clear  $cyan> $number  $row$off" || say "$clear    $number  $row" ;;
-                esac
-            done
-            [ -n "$tui" ] && say "$clear  ${dim}Arrow keys or a number, then Enter$off" || printf '  A number and Enter [%s]: ' "$default"
-            drawn=1
-        fi
-        key
-        case $pressed in
-            up) [ "$at" -le 1 ] || at=$((at - 1)) ;;
-            down) [ "$at" -ge $# ] || at=$((at + 1)) ;;
-            [1-9]) [ "$pressed" -gt $# ] || at=$pressed ;;
-            end) at=$default ;;
-        esac
-        case $pressed in
-            enter | end)
-                eval "row=\${$at}"
-                case $row in
-                    -*) [ "$pressed" = enter ] || fail "the answers ended at a row that cannot be chosen: ${row#-}" ;;
-                    *) choice=$at && break ;;
-                esac
-                ;;
-        esac
-    done
-    [ -n "$tui" ] || say "$choice"
+# The next answer of an agent or a script, in `line`: one line, with no return at its end.
+# It fails where the answers are over.
+answer() {
+    if [ -n "${first+set}" ]; then
+        line=$first && unset first
+    else
+        IFS= read -r line <&3 || [ -n "$line" ] || return 1
+    fi
+    line=${line%"$return"}
 }
 
-# A new value for `$2`, asked as `$1`, in `typed`: the line that is typed, or the value as it
-# is for an empty line. A `~` at its start is the user's home.
+# Show a screen and take the choice of one row, in `choice`. `$1` is the text above the rows,
+# `$2` the row in brackets, which an empty answer and the end of the answers take, and each
+# argument after them is a row: one that starts with `-` is grey and cannot be chosen. `cursor`
+# names the row under the cursor at the start, where that is not the row in brackets. At a
+# terminal the screen is drawn again at its place for each key. As plain text it is printed
+# once, and the answer is one line.
+screen() {
+    text=$1 default=$2 && shift 2
+    at=${cursor:-$default} cursor='' number=0 grey=' '
+    for row in "$@"; do
+        number=$((number + 1))
+        case $row in -*) grey="$grey$number " ;; esac
+    done
+    while [ -n "$tui" ]; do
+        # At the place of the first screen, with what stood there gone.
+        printf '%s%s\n\n' "${escape}8$escape[J" "$text" >&4
+        number=0
+        for row in "$@"; do
+            number=$((number + 1))
+            case $row in
+                -*) say "       $dim${row#-}$off" >&4 ;;
+                *) [ "$number" = "$at" ] && say "  $cyan> $number  $row$off" >&4 || say "    $number  $row" >&4 ;;
+            esac
+        done
+        say "  ${dim}Arrow keys or a number, then Enter$off" >&4
+        key
+        # The row that a key moves to: the next one that can be chosen, or the one of a digit.
+        case $pressed in
+            up) to=$((at - 1)) && while case $grey in *" $to "*) ;; *) false ;; esac do to=$((to - 1)); done ;;
+            down) to=$((at + 1)) && while case $grey in *" $to "*) ;; *) false ;; esac do to=$((to + 1)); done ;;
+            [1-9]) to=$pressed && case $grey in *" $to "*) to=0 ;; esac ;;
+            enter) choice=$at && return ;;
+            gone) exit 1 ;;
+            *) to=0 ;;
+        esac
+        [ "$to" -lt 1 ] || [ "$to" -gt $# ] || at=$to
+    done
+    say "$text" && say
+    number=0
+    for row in "$@"; do
+        number=$((number + 1))
+        case $row in -*) say "       ${row#-}" ;; *) say "    $number  $row" ;; esac
+    done
+    printf '  A number and Enter [%s]: ' "$default"
+    if answer; then say "$line"; else line='' && say "$default"; fi
+    choice=${line:-$default}
+    case $choice in [1-9]) ;; *) choice=0 ;; esac
+    case $grey in *" $choice "*) choice=0 ;; esac
+    [ "$choice" -ge 1 ] && [ "$choice" -le $# ] || fail "'$line' is no row of this screen that can be chosen: nothing more is changed"
+}
+
+# A new value for the directory `$2`, asked as `$1`, in `typed`: the line that is typed, whole,
+# or the value as it is for an empty line.
 edit() {
-    cooked
-    printf '  %s [%s]: ' "$1" "$(shown "$2")"
-    IFS= read -r typed <&3 || typed=
-    [ -n "$tui" ] || say "$typed"
-    raw
-    case ${typed:=$2} in "~" | "~/"*) typed=$HOME${typed#"~"} ;; esac
-    erase=$((block + 1))
+    if [ -n "$tui" ]; then
+        cooked
+        printf '\n  %s [%s]: ' "$1" "$(shown "$2")" >&4
+        IFS= read -r line <&3 || [ -n "$line" ] || line=''
+        raw
+    else
+        printf '  %s [%s]: ' "$1" "$(shown "$2")"
+        if answer; then say "$line"; else line='' && say; fi
+    fi
+    typed=$2
+    [ -z "$line" ] || typed=$(whole "$line")
 }
 
 # The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
@@ -204,7 +241,7 @@ ART
 }
 
 main() {
-    [ $# = 0 ] || { say "usage: install.sh   (it takes no option: see the head of the file)" >&2 && exit 2; }
+    [ $# = 0 ] || { say "usage: install.sh   (it takes no option: the head of the file says how it is answered)" >&2 && exit 2; }
     cyan='' green='' red='' dim='' off='' ok=+ no=x dot=-
     if [ -t 1 ] && [ -z "${NO_COLOR+set}" ] && [ "${TERM-}" != dumb ]; then
         cyan=$(printf '\033[1;36m') green=$(printf '\033[32m') red=$(printf '\033[1;31m')
@@ -217,62 +254,63 @@ main() {
     esac
     banner
 
-    # The answers come from the terminal where this script shows its screens on one, and else
-    # from standard input. A terminal that can move its cursor shows a screen in place.
-    newline='
-' return=$(printf '\r') escape=$(printf '\033') tui='' erase=0 block=0 unpacked=''
-    exec 3<&0
-    if [ -t 1 ] && (: < /dev/tty) 2> /dev/null; then
-        exec 3< /dev/tty
-        [ "${TERM-}" = dumb ] || { saved=$(stty -g < /dev/tty) && tui=1; }
+    # Who answers. Lines of standard input, where it is no terminal and holds one: an agent or
+    # a script. Else the person at the terminal, where one opens: its keys, on a screen that
+    # stands in place. Else nobody, and each screen takes its row in brackets.
+    return=$(printf '\r') escape=$(printf '\033') tui='' cursor='' unpacked='' first='' user=$(whole "$HOME")
+    if [ ! -t 0 ] && { IFS= read -r first || [ -n "$first" ]; } 2> /dev/null; then
+        exec 3<&0
+    else
+        unset first
+        exec 3< /dev/null
+        if (: <> /dev/tty) 2> /dev/null; then
+            exec 3< /dev/tty 4> /dev/tty
+            [ "${TERM-}" = dumb ] || { saved=$(stty -g < /dev/tty) && tui=1; }
+        fi
     fi
     trap 'cooked; [ -z "$unpacked" ] || rm -rf "$unpacked"' EXIT
-    trap 'exit 1' INT TERM
+    trap 'exit 1' HUP INT QUIT TERM
+    # Room for the tallest screen, and the place where each screen is drawn.
+    [ -z "$tui" ] || printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
     raw
 
     # The goofi that is installed: the one that PATH finds, else the one that this script put
     # on the PATH of new terminals, else one in the default place. A goofi is a directory that
     # holds its toolchain: the rule of the program itself.
     found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ] || found=$(on_path find)
-    root=${found:-$HOME/.local/share/goofi}
-    place
+    root=$(whole "${found:-$HOME/.local/share/goofi}")
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
-    new=$(curl -fsSL "$from/version" 2> /dev/null) || new=
-    if [ -n "$old" ]; then installed; else fresh; fi
-}
-
-# `root` as the rest reads it: from the root of the system, with no slash at its end. And
-# `old`, the version of the goofi in it where it holds one.
-place() {
-    root=${root%/}
-    case $root in /* | [A-Za-z]:*) ;; *) root=$PWD/$root ;; esac
-    old=$([ -d "$root/toolchain" ] && cat "$root/version" 2> /dev/null) || old=
+    new=$(curl -fsSL --connect-timeout 10 "$from/version" 2> /dev/null) || new=
+    if [ -d "$root/toolchain" ]; then installed; else fresh; fi
 }
 
 # No goofi is installed: the settings of a new install, and the install.
 fresh() {
     [ -n "$new" ] || fail "could not read $from/version"
-    home=${GOOFI_HOME:-$HOME/.goofi}
+    home=$(whole "$HOME/.goofi") old=''
     while :; do
-        screen "Install goofi $new" 3 "Program directory   $(shown "$root")" "Home directory      $(shown "$home")" Install Cancel
+        screen "  Install goofi $new" 3 "Program directory   $(shown "$root")" "Home directory      $(shown "$home")" Install Cancel
         case $choice in
             1)
                 edit "The directory of the program" "$root"
-                root=$typed
-                place
+                root=$typed cursor=1
                 # A goofi is there: the screen of an installed one, for that place.
-                if [ -n "$old" ]; then
+                if [ -d "$root/toolchain" ]; then
                     installed
                     return
                 fi
                 ;;
             2)
                 edit "The home of goofi" "$home"
-                home=${typed%/}
+                home=$typed cursor=2
                 ;;
             3) break ;;
             *) say "  Nothing changed." && exit 0 ;;
         esac
+    done
+    # Neither is the root of the system or the user's whole home: a removal takes them away.
+    for place in "$root" "$home"; do
+        case $place in / | "$user" | [A-Za-z]:/) fail "$place is not a directory of goofi's own: name another" ;; esac
     done
     install
 }
@@ -280,18 +318,17 @@ fresh() {
 # A goofi is installed in `root`: an update where the release page has a newer version, and a
 # removal.
 installed() {
-    # Its home, as the install wrote it beside the program: a `~` at its start is the user's home.
-    home=$(cat "$root/home" 2> /dev/null) || home='~/.goofi'
-    case $home in "~" | "~/"*) home=$HOME${home#"~"} ;; esac
+    old=$(cat "$root/version" 2> /dev/null) || old='?'
+    # Its home, as the install wrote it beside the program.
+    home=$({ tr -d '\r' < "$root/home"; } 2> /dev/null) || home=''
+    home=$(whole "${home:-$HOME/.goofi}")
     update="-Update      the release page does not answer"
     [ -z "$new" ] || update="-Update      $old is the newest version"
     [ -z "$new" ] || [ "$new" = "$old" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ] || update="Update to $new"
     case $update in -*) default=3 ;; *) default=1 ;; esac
-    say "  goofi $old is installed"
-    note "the program   $(shown "$root")"
-    note "its home      $(shown "$home")"
-    say
-    screen "Update or remove it" "$default" "$update" Uninstall Cancel
+    screen "  goofi $old is installed
+    $dim$dot the program   $(shown "$root")$off
+    $dim$dot its home      $(shown "$home")$off" "$default" "$update" Uninstall Cancel
     case $choice in
         1) install ;;
         2) remove ;;
@@ -322,7 +359,7 @@ install() {
     [ "$(cat "$root.new/version" 2> /dev/null)" = "$new" ] || fail "the archive at $from is not goofi $new"
     step "Fetched goofi $new"
     # Where the home of this goofi is, beside the program: an update keeps it.
-    shown "$home" > "$root.new/home"
+    say "$home" > "$root.new/home"
     [ -z "$old" ] || mv "$root" "$root.old" || fail "could not replace $root: stop the goofi that runs from it"
     mv "$root.new" "$root" || { [ -z "$old" ] || mv "$root.old" "$root"; fail "could not write $root"; }
     rm -rf "$root.old"
@@ -336,25 +373,21 @@ install() {
 # The files of the user stay, unless the user says otherwise on the screen.
 remove() {
     made=$home/runtime all=no
-    say
-    say "  Remove goofi $old"
-    note "the program   $(shown "$root"), and its place on PATH"
-    note "what goofi made in its home   $(shown "$made")"
-    note "stop goofi first, if it runs"
-    say
-    # Never a directory that holds the user's own home, however the settings spell it.
-    real=$(cd "$home" 2> /dev/null && pwd -P) || real=
     while :; do
-        case $(cd "$HOME" && pwd -P)/ in
-            "$real"/*) files="-Remove my files too   not offered for $(shown "$home")" ;;
-            *) files="Remove my nodes, recordings and settings in $(shown "$home") too   $all" ;;
-        esac
-        screen "Your files" 2 "$files" Uninstall Cancel
+        # The user's files, where there are some, and never a directory that holds the user's
+        # own home, however the install spells it.
+        files="Remove my nodes, recordings and settings in $(shown "$home") too   $all"
+        if [ ! -d "$home" ]; then
+            files="-Remove my files too   $(shown "$home") holds none"
+        else
+            case $(cd "$HOME" && pwd -P)/ in "$(cd "$home" && pwd -P)"/*) files="-Remove my files too   not offered: $(shown "$home") holds your own home" ;; esac
+        fi
+        screen "  Remove goofi $old
+    $dim$dot the program   $(shown "$root"), and its place on PATH$off
+    $dim$dot what goofi made in its home   $(shown "$made")$off
+    $dim$dot stop goofi first, if it runs$off" 2 "$files" Uninstall Cancel
         case $choice in
-            1)
-                case $all in no) all=yes ;; *) all=no ;; esac
-                erase=$block
-                ;;
+            1) case $all in no) all=yes ;; *) all=no ;; esac && cursor=1 ;;
             2) break ;;
             *) say "  Nothing changed." && exit 0 ;;
         esac

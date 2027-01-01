@@ -28,12 +28,9 @@ pub fn name_home() {
         return;
     }
     let Some(written) = dist().and_then(|dist| std::fs::read_to_string(dist.home()).ok()) else { return };
-    let home = match written.trim() {
-        "" => return,
-        own if own == "~" || own.starts_with("~/") => user_home().join(own.trim_start_matches(['~', '/'])),
-        path => PathBuf::from(path),
-    };
-    std::env::set_var(HOME_ENV, home);
+    if !written.trim().is_empty() {
+        std::env::set_var(HOME_ENV, written.trim());
+    }
 }
 
 /// The path an environment variable names. One that is set but empty is unset.
@@ -167,8 +164,8 @@ impl Dist {
         self.root.join("wheels")
     }
 
-    /// Where the installer wrote the home of this goofi, on one line: a `~` at its start is the
-    /// user's home. A distribution as the release ships it has none.
+    /// Where the installer wrote the home of this goofi: its whole path, on one line. A
+    /// distribution as the release ships it has none.
     pub fn home(&self) -> PathBuf {
         self.root.join("home")
     }
