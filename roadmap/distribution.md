@@ -193,11 +193,14 @@ Hosted runners; each line was read in the job log.
   library files blocked in both rounds of one job. Only a signature that the control trusts
   is certain.
 - The example policy enforced with a test signer, Windows Server 2025 x64, the release form of
-  goofi signed by `goofi-dist` (`tests/sac.ps1`): the unsigned program is refused; goofi starts
-  in a new home five times, fetches its Pythons, makes its environments, builds a changed Rust
-  node at each start and opens it, and loads a Python node; Windows blocks no file.
+  goofi signed by `goofi-dist` (`tests/sac.ps1`, five runs of the release workflow): the
+  unsigned program is refused; goofi starts in a new home five times, fetches its Pythons,
+  makes its environments, builds a changed Rust node at each start and opens it, and loads a
+  Python node; Windows blocks no file of it.
 - macOS on Apple silicon: the distribution signed ad hoc with the hardened runtime passes
-  `tests/dist.sh`, with a node built and opened on the machine.
+  `tests/dist.sh`, with a node built and opened on the machine (four runs).
+- The release workflow, run from a branch with no tag: it builds the release profile, signs,
+  and passes its gates on the three systems; the publish job is skipped.
 
 ## Not verified
 
