@@ -69,9 +69,15 @@ under "Measured on 2027-01-01".
   whose package is blocked as unavailable. A set that the release signs would not cover what a
   user adds at run time, and would hold each package at the release's version.
 - **Install.** One door now, the same on the three systems: `install.sh` from the release page
-  (`curl | sh`; Git Bash on Windows), per user. It installs, updates and removes. goofi is in
-  two places, the program directory (`GOOFI_INSTALL`, else `~/.local/share/goofi`) and its home
-  (`GOOFI_HOME`, else `~/.goofi`). The program directory is on the PATH of new terminals: one
+  (`curl | sh`; Git Bash on Windows), per user. It installs, updates and removes, and takes
+  no option: one screen, driven by the arrow keys or by the numbers of its rows, which an
+  agent gives on standard input. With no terminal and no answers a screen takes its default.
+  goofi is in two places, the program directory (`~/.local/share/goofi`) and its home
+  (`~/.goofi`); the screen of an install takes another for each. The installer writes the
+  home beside the program (`home`), and goofi reads it there unless `GOOFI_HOME` names one.
+  The installer offers no headless install: the app is 2.4 MB of the program, and an archive
+  with no app would double the release files (owner, 2027-01-01). The program directory is on
+  the PATH of new terminals: one
   line in the start files of sh, bash and zsh, and on Windows the PATH of the user in the
   registry. Every later door is a manifest
   that names an archive of the same distribution and runs no step of its own, because goofi
@@ -214,7 +220,8 @@ Hosted runners; each line was read in the job log.
 - A node's library on Windows on Arm, an Intel Mac and AArch64 Linux: CI runs Linux x64, Windows x64
   and macOS on Apple silicon; the other three are type-checked only.
 - The release workflow on a tag: the publish job has not run, and no release page served a
-  file to the installer. The installer under a power loss, and in a Git Bash
-  that a person types in: CI runs it with `-y`, and the prompts ran in a Linux pseudo-terminal.
+  file to the installer. The installer under a power loss, and its screen with the arrow keys
+  in a Git Bash or a macOS terminal that a person types in: CI gives it the numbers of its
+  rows on standard input, and the arrow keys ran in a Linux pseudo-terminal.
 - The distribution on a machine that never held a build: the gate runs a debug build's
   distribution on the CI runner that built it, with the tools off PATH.

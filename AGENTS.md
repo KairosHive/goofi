@@ -90,8 +90,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   It is a build target, not a command: `goofi-dist <dir> [<sign>...]`, a second program of the
   same cargo build, writes the release files, which are the distribution as one archive and
   `version`, and signs the code in it with the command `<sign>`.
-  `install.sh` installs, updates and removes, the same on the three systems: it shows a plan,
-  asks, unpacks the archive and puts its directory on the PATH of new terminals. It starts
+  `install.sh` installs, updates and removes, the same on the three systems. It takes no
+  option: it shows one screen, whose rows a person chooses with the arrow keys and an agent or
+  a person by their numbers. It unpacks the archive, puts its directory on the PATH of new
+  terminals, and writes the home of this goofi beside the program. It starts
   nothing of goofi. The release workflow publishes those files for a tag on main. Its gates are
   `tests/dist.sh` and, on Windows, `tests/sac.ps1`: goofi under an enforced policy of Smart App
   Control.
@@ -155,7 +157,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, or the directory
-  that `GOOFI_HOME` names; what the user keeps),
+  that `GOOFI_HOME` names, which the program of a distribution sets at its start from what
+  the installer wrote beside it; what the user keeps),
   the runtime (what goofi makes at a start: one version's Python environments, bytecode and
   build caches, and for every version the Pythons it fetched and uv's cache of packages;
   `~/.goofi/runtime` for a distribution, `target/goofi-runtime`

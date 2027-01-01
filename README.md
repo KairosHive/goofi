@@ -77,14 +77,20 @@ curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.
 
 A release exists from the first version tag on; before that, make the release files from a
 checkout, as below. Its files are not signed yet: Windows with Smart App Control on does not
-run them. The installer shows its plan and asks before it changes anything. With no
-goofi installed it installs one: proceed, choose another directory, or cancel. Run it again to
-update goofi or to remove it. It puts the program in `~/.local/share/goofi` and that directory
+run them. The installer shows one screen and changes nothing before you choose. With no goofi
+installed, the screen holds the two settings of an install, the directory of the program
+(`~/.local/share/goofi`) and goofi's home (`~/.goofi`), and Install is under the cursor. Run
+it again to update goofi, where a newer version is released, or to remove it. Move with the
+arrow keys and press Enter, or type the number of a row and Enter. It takes no option: an
+agent or a script gives the same numbers, one on each line, on standard input
+(`sh install.sh < answers`), and with no terminal and no answers each screen takes its
+default. It puts the program directory
 on the PATH of new terminals, so `goofi` starts it: one line in the files your shell reads at
-its start, and on Windows the PATH of your user. To remove goofi it takes away the program,
+its start, and on Windows the PATH of your user. It writes where the home is beside the
+program, and goofi reads it there; `GOOFI_HOME` names another home for one start. To remove
+goofi it takes away the program,
 that line, and what goofi made in its home; your nodes, recordings and settings stay unless you
-say otherwise. `GOOFI_INSTALL` names another directory for the program, and `GOOFI_HOME`
-another home than `~/.goofi`, for the installer and for goofi itself. The program directory
+say otherwise. The program directory
 holds goofi, the node bundles with their Rust nodes built,
 the Rust compiler for your nodes and uv, and goofi never writes into it. A start makes what
 it needs in its home, and makes it again if you delete it. The first start fetches the

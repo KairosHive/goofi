@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 /// The goofi version a runtime tree is bound to.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Env var naming goofi's home; unset, the home is `.goofi` in the user's home.
+/// Env var naming goofi's home; unset, the home is `.goofi` in the user's home. The program of
+/// a distribution sets it at its start from what the installer wrote ([`name_home`]).
 pub const HOME_ENV: &str = "GOOFI_HOME";
 
 pub(crate) fn user_home() -> PathBuf {
@@ -17,6 +18,22 @@ pub(crate) fn user_home() -> PathBuf {
 /// goofi's home: what a user edits and keeps — custom nodes, recordings, plugins, config.
 pub fn home() -> PathBuf {
     env_path(HOME_ENV).unwrap_or_else(|| user_home().join(".goofi"))
+}
+
+/// Name the home of an installed goofi in this process's variable, where the user's environment
+/// names none: the installer wrote it beside the program ([`Dist::home`]). Every path of this
+/// process and of its children then reads it there.
+pub fn name_home() {
+    if env_path(HOME_ENV).is_some() {
+        return;
+    }
+    let Some(written) = dist().and_then(|dist| std::fs::read_to_string(dist.home()).ok()) else { return };
+    let home = match written.trim() {
+        "" => return,
+        own if own == "~" || own.starts_with("~/") => user_home().join(own.trim_start_matches(['~', '/'])),
+        path => PathBuf::from(path),
+    };
+    std::env::set_var(HOME_ENV, home);
 }
 
 /// The path an environment variable names. One that is set but empty is unset.
@@ -148,6 +165,12 @@ impl Dist {
     /// numpy's, which the release signs.
     pub fn wheels(&self) -> PathBuf {
         self.root.join("wheels")
+    }
+
+    /// Where the installer wrote the home of this goofi, on one line: a `~` at its start is the
+    /// user's home. A distribution as the release ships it has none.
+    pub fn home(&self) -> PathBuf {
+        self.root.join("home")
     }
 
     /// The node bundles, as the checkout names them.

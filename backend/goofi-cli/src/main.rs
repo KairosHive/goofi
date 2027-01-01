@@ -12,6 +12,8 @@ use goofi_supervisor::layout::{self, PythonEnv};
 use goofi_supervisor::progress::report;
 
 fn main() {
+    // Before anything reads a path: an installed goofi takes its home from beside the program.
+    goofi_supervisor::layout::name_home();
     // Bare or flag-first argv serves, as `cargo run` needs; a bare WORD is a command for a running
     // server, except the doors the client owns. Only the serve arm builds a runtime.
     let argv: Vec<String> = std::env::args().skip(1).collect();
