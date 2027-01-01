@@ -44,10 +44,14 @@ fail() {
 # slash between its parts and none at its end, and Windows gets its own spelling.
 whole() {
     case $1 in "~" | "~/"*) set -- "$HOME${1#"~"}" ;; esac
-    set -- "$(case $(uname -s) in
-        MINGW* | MSYS*) cygpath -am "$1" ;;
-        *) case $1 in /*) say "$1" ;; *) say "$PWD/$1" ;; esac | tr -s / ;;
-    esac | sed 's|\([^:]\)/$|\1|')"
+    case $(uname -s) in
+        MINGW* | MSYS*) set -- "$(cygpath -am "$1")" ;;
+        *)
+            case $1 in /*) ;; *) set -- "$PWD/$1" ;; esac
+            set -- "$(say "$1" | tr -s /)"
+            ;;
+    esac
+    case $1 in *[!:]/) set -- "${1%/}" ;; esac
     case $1/ in */./* | */../*) fail "write the directory with no . and no .. in it: $1" ;; esac
     say "$1"
 }
