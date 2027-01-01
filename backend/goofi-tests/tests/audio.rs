@@ -77,6 +77,16 @@ fn a_patch_sounds_under_the_external_clock() {
     let g = Goofi::new();
     g.graph().set_evaluator(Arc::new(FirstVar::default()));
 
+    // Step: the engine's library is in the ONE palette, beside the signal catalog and the
+    // subpatch ports, and an audio slot is a kind the palette spells.
+    let types = g.call("library list", j!({ "full": true }));
+    let names: Vec<&str> = types["types"].as_array().unwrap().iter().filter_map(|r| r["type"].as_str()).collect();
+    for want in ["audio:Gain", "signal:LFO", "InAudio", "OutAudio"] {
+        assert!(names.contains(&want), "`{want}` is missing from the merged palette: {names:?}");
+    }
+    let row = types["types"].as_array().unwrap().iter().find(|r| r["type"] == "audio:Gain").unwrap();
+    assert_eq!((&row["input_slots"]["input"], &row["output_slots"]["out"]), (&j!("AUDIO"), &j!("AUDIO")), "{row}");
+
     // Step: a chain of three sounds at once.
     let osc = g.add("Osc");
     let gain = g.add("Gain");
@@ -256,10 +266,13 @@ fn a_patch_sounds_under_the_external_clock() {
     assert_eq!(block.meta().sfreq(), Some(48_000.0));
     assert!(crossings(&f32s(&block)) > 0 && peak(&f32s(&block)) <= 1.0, "the sine, as it sounds");
     // A signal Buffer fills from the tap through `signal:AudioIn`; the bare cable across the
-    // plane is refused, since a crossing is a node that declares the foreign kind, never a wire.
+    // plane is refused in each direction, since a crossing is a node that declares the foreign
+    // kind, never a wire. The refusal names both kinds.
     let buffer = g.add("Buffer");
-    let bare = g.try_call("link add", j!({ "from": ep(hex(osc3), "out"), "to": ep(hex(buffer), "input") }));
-    assert!(bare.as_ref().is_err_and(|e| e.contains("different data types")), "{bare:?}");
+    for (from, to) in [(osc3, buffer), (buffer, gain3)] {
+        let bare = g.refuse("link add", j!({ "from": ep(hex(from), "out"), "to": ep(hex(to), "input") }));
+        assert!(bare.contains("different data types") && bare.contains("AUDIO") && bare.contains("ARRAY"), "{bare}");
+    }
     let framed = g.add("signal:AudioIn");
     g.link(osc3, "out", framed, "input");
     g.link(framed, "out", buffer, "input");
@@ -397,12 +410,9 @@ fn a_patch_sounds_under_the_external_clock() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vst3");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let nested = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").expect("the harness names the nested target"));
-    let built = |features: &str| -> PathBuf {
+    let built = || -> PathBuf {
         let mut cmd = std::process::Command::new(&cargo);
         cmd.arg("build").arg("--manifest-path").arg(fixture.join("Cargo.toml"));
-        if !features.is_empty() {
-            cmd.arg("--features").arg(features);
-        }
         let out = cmd.output().expect("cargo runs");
         assert!(out.status.success(), "the fixture plugin builds: {}", String::from_utf8_lossy(&out.stderr));
         let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
@@ -425,7 +435,7 @@ fn a_patch_sounds_under_the_external_clock() {
         std::fs::copy(&artifact, &binary).unwrap();
         binary
     };
-    bundled("GoofiFixture", built(""));
+    bundled("GoofiFixture", built());
     // Two audio classes in the one bundle: an effect, and a synth whose subcategories say so.
     assert_eq!(g.call("library refresh", j!({}))["added"], j!(["audio:GoofiFixture", "audio:GoofiSynth"]));
     let plug = g.add("GoofiFixture");
