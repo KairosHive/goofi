@@ -314,6 +314,10 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     let small = made(vec![64, 128, 4]);
     let reduced = small.meta().reduced().cloned().expect("a frame shrunk on the way out says so");
     assert!(format!("{reduced:?}").contains("1024"), "it names the width it came from: {reduced:?}");
+    // And it is marked as theirs, which is what keeps it from a node.
+    let mut slot = goofi_tests::hub().subscribe(&goofi_bridge::output_service_of(&g.state.graph(), big, "out"));
+    let sent = g.until("the engine to publish again", |_| slot.receive());
+    assert!(matches!(sent, goofi_transport::Payload::View(_)), "{sent:?}");
     let drawn = viewer.until(|d| shape(d) == vec![64, 128, 4]).await;
     assert_eq!(shape(&drawn), vec![64, 128, 4], "and that is what the viewer draws");
 }

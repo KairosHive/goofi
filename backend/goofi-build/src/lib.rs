@@ -5,8 +5,8 @@
 //!
 //! The runtime library (`goofi-rt`: std, the SDK and the crates a node may use, as one Rust
 //! `dylib`) is built once by cargo from the checkout, into one version's build directory. Its
-//! build gives the rlibs a node compiles against and the build tag that a node's wrapper names,
-//! so a node of another build is refused by name. A distribution carries both.
+//! build gives the rlibs a node compiles against and the build tag that lies beside each
+//! node, so a node of another build is refused. A distribution carries both.
 //!
 //! The Python side of a build is here too: the two environments ([`python`]) and what a
 //! checkout's cargo build makes of them ([`provision`]), before an interpreter exists.

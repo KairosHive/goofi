@@ -19,7 +19,7 @@ pub(crate) fn link(objects: &[PathBuf], runtime: &Path, libs: &Path, library: &P
     if !lld.is_file() {
         return Err(format!("the Rust toolchain has no linker at {}: a toolchain that rustup installs has it", lld.display()));
     }
-    // What the compiler calls and no library of the system exports: 128-bit division, `powi`.
+    // What the compiler calls and no library of Windows exports: 128-bit division, `powi`.
     let builtins = std::fs::read_dir(libs).into_iter().flatten().flatten().map(|e| e.path());
     let builtins = builtins.filter(|p| p.extension().is_some_and(|x| x == "rlib") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libcompiler_builtins-")));
     let mut cmd = Command::new(&lld);

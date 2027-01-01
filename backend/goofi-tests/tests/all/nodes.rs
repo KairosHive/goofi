@@ -257,8 +257,8 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     emits(&g, live, 3.0);
 }
 
-/// A node may use what any Rust library may: what the compiler calls and no system library has (a
-/// 128-bit division), and a thread-local of its own. Windows alone refuses the last, with the
+/// A node may use what any Rust library may: what the compiler calls and no library of Windows has
+/// (a 128-bit division), and a thread-local of its own. Windows alone refuses the last, with the
 /// reason: it gives a library that goofi put in memory no thread-local block.
 #[test]
 fn a_rust_node_links_what_the_compiler_calls_and_a_thread_local_of_its_own() {
