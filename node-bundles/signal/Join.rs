@@ -2,7 +2,10 @@
 //! A stacked axis takes the sender names, which is the only place a builtin may name an entry.
 
 use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
-use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+
+#[path = "_shared.rs"]
+mod shared;
 
 #[derive(Default)]
 struct Join;
@@ -94,18 +97,9 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("join", "mode", ParamSpec::Str { default: "concatenate", options: &["concatenate", "stack"], refresh: false })
     },
-    ParamDecl {
-        doc: Some("Which axis to join along, or where the new axis goes when stacking."),
-        ..ParamDecl::new("join", "axis", ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("join", &[0.0], "Which axis to join along, or where the new axis goes when stacking."),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

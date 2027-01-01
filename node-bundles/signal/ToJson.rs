@@ -3,6 +3,9 @@
 use goofi_core::{Data, Meta, SlotType, Value};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct ToJson;
 
@@ -134,13 +137,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("json", "decimals", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 17.0, int: true, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Table,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { kind: SlotType::Table, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::String }];
 
 static MANIFEST: Manifest = Manifest {

@@ -3,6 +3,9 @@
 use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Meta;
 
@@ -51,18 +54,9 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("meta", "labels", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
-    ParamDecl {
-        doc: Some("Which axis the labels name, negative from the end."),
-        ..ParamDecl::new("meta", "axis", ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("meta", &[0.0], "Which axis the labels name, negative from the end."),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

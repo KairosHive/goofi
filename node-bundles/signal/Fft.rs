@@ -4,17 +4,15 @@
 use std::sync::Arc;
 
 use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
-use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct Fft {
-    planner: FftPlanner<f32>,
-}
-
-impl Default for Fft {
-    fn default() -> Fft {
-        Fft { planner: FftPlanner::new() }
-    }
+    planner: shared::Planner,
 }
 
 impl Fft {
@@ -28,7 +26,7 @@ impl Fft {
         let bins = t / 2 + 1;
         let (outer, inner) = (shape[..dim].iter().product::<usize>(), shape[dim + 1..].iter().product::<usize>());
         let taper = stream::window(taper, t);
-        let fft = self.planner.plan_fft_forward(t);
+        let fft = self.planner.0.plan_fft_forward(t);
         let src = a.as_bytes();
         let read = |o: usize, k: usize, i: usize| {
             let at = (((o * t) + k) * inner + i) * 4;
@@ -86,7 +84,7 @@ impl Fft {
         let bins = shape[dim + 1];
         let t = (bins - 1) * 2;
         let (outer, inner) = (shape[..dim].iter().product::<usize>(), shape[dim + 2..].iter().product::<usize>());
-        let fft = self.planner.plan_fft_inverse(t);
+        let fft = self.planner.0.plan_fft_inverse(t);
         let src = a.as_bytes();
         let read = |o: usize, f: usize, part: usize, i: usize| {
             let at = ((((o * 2) + part) * bins + f) * inner + i) * 4;
@@ -172,18 +170,9 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("fft", "window", ParamSpec::Str { default: "none", options: &["none", "hann", "hamming", "blackman"], refresh: false })
     },
-    ParamDecl {
-        doc: Some("Which axis holds the samples going forward, or the bins coming back. -1 is time."),
-        ..ParamDecl::new("fft", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("fft", &[-1.0], "Which axis holds the samples going forward, or the bins coming back. -1 is time."),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

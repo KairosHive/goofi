@@ -5,6 +5,9 @@ use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
 
+#[path = "_model.rs"]
+mod model;
+
 #[derive(Default)]
 struct Physarum {
     /// Agent position and heading: `x`, `y` in cells, `heading` in radians.
@@ -198,15 +201,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Random turn added every step, which is what breaks a symmetric field."),
         ..ParamDecl::new("physarum", "wander", ParamSpec::Num { default: &[0.1], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds where the agents start and how they wander. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds where the agents start and how they wander. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Clear the field and scatter the agents again."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("Steps per second of real time. The field is a picture, so there is no block mode."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[30.0], min: 1.0, max: 240.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time. The field is a picture, so there is no block mode.", &[30.0], 240.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

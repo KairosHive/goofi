@@ -61,12 +61,25 @@ pub const NO_SDK: &str = "the file exports no node: end it with `goofi_sdk::sign
 const BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(1800);
 
 /// What one source builds to, keyed by everything that decides it: the goofi version, the SDK
-/// sources and the engine (both in the glue), the crates the SDK lets a node reach, and the
-/// file's own bytes.
-fn cache_key(sdk: &Sdk, source: &[u8]) -> String {
+/// sources and the engine (both in the glue), the crates the SDK lets a node reach, the
+/// file's own bytes, and the shared files of its folder.
+fn cache_key(sdk: &Sdk, source: &[u8], shared: &[(String, Vec<u8>)]) -> String {
     let glue = sdk.glue();
     let allow = sdk.allow.iter().flat_map(|(name, version)| [name.as_bytes(), version.as_bytes()]);
-    digest([VERSION.as_bytes(), glue.as_bytes()].into_iter().chain(allow).chain([source]))
+    let shared = shared.iter().flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()]);
+    digest([VERSION.as_bytes(), glue.as_bytes()].into_iter().chain(allow).chain([source]).chain(shared))
+}
+
+/// The files a node of `dir` can take as a module (`#[path = "_name.rs"] mod name;`): each `.rs`
+/// file with a `_` prefix, which a scan does not read as a node. Sorted by name.
+fn shared(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let mut files: Vec<(String, Vec<u8>)> = names
+        .filter(|name| name.starts_with('_') && name.ends_with(".rs"))
+        .filter_map(|name| std::fs::read(dir.join(&name)).ok().map(|bytes| (name, bytes)))
+        .collect();
+    files.sort();
+    files
 }
 
 /// A short content key over `parts`, in order: what a set of files IS, whatever it is called.
@@ -92,7 +105,9 @@ fn stem_of(source: &Path) -> &str {
 
 fn locate(sdk: &Sdk, source: &Path, base: &Path) -> Result<(String, PathBuf), String> {
     let bytes = std::fs::read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
-    let key = cache_key(sdk, &bytes);
+    // A bare file name has an empty parent, which is the current directory.
+    let dir = source.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let key = cache_key(sdk, &bytes, &shared(dir));
     let artifact = artifact_path(base, &key, stem_of(source));
     Ok((key, artifact))
 }

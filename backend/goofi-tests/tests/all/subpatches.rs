@@ -295,3 +295,159 @@ fn frames_cross_a_boundary_and_stop_when_the_cable_is_cut() {
     g.call("node remove", j!({ "node": port }));
     at_mid.settled(&g, "the stream to stop after the port left");
 }
+
+/// Every cable of the document, in its order, as `(node_out, slot_out, node_in, slot_in)`.
+fn cables(g: &Goofi) -> Vec<(String, String, String, String)> {
+    let doc = g.doc();
+    let text = |l: &Value, key: &str| l[key].as_str().unwrap_or_default().to_string();
+    let links = doc["links"].as_object().map(|l| l.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    links.iter().map(|l| (text(l, "node_out"), text(l, "slot_out"), text(l, "node_in"), text(l, "slot_in"))).collect()
+}
+
+/// The wire order of one input: the node behind each of its cables, every port walked through.
+fn sources(g: &Goofi, node: &str, slot: &str) -> Vec<String> {
+    let all = cables(g);
+    let behind = |mut at: String| {
+        for _ in 0..all.len() {
+            match all.iter().find(|c| c.2 == at && c.3 == "value") {
+                Some(feed) => at = feed.0.clone(),
+                None => break,
+            }
+        }
+        at
+    };
+    all.iter().filter(|c| c.2 == node && c.3 == slot).map(|c| behind(c.0.clone())).collect()
+}
+
+/// The first panel of the arrangement, as its id and its state.
+fn first_panel(g: &Goofi) -> (String, Value) {
+    fn down(n: &Value) -> Option<(String, Value)> {
+        match n["kind"] == "panel" {
+            true => Some((n["id"].as_str()?.to_string(), n["state"].clone())),
+            false => n["children"].as_array()?.iter().find_map(down),
+        }
+    }
+    let tabs = g.doc()["arrangement"]["tabs"].as_array().cloned().unwrap_or_default();
+    tabs.iter().find_map(|t| down(&t["root"])).expect("the default tab's one panel")
+}
+
+#[test]
+fn a_multi_input_keeps_every_wire_and_its_order_through_a_wall() {
+    // A multi input hands its node the frames in wire order, so a Switch picks by it. A wall put
+    // up or taken down is bookkeeping: it loses no wire and moves none.
+    let g = Goofi::new();
+    let (a, b, c) = (g.add("LFO"), g.add("LFO"), g.add("LFO"));
+    let sw = g.add("signal:Switch");
+    for src in [a, b, c] {
+        g.link(src, "out", sw, "input");
+    }
+    let order = vec![hex(a), hex(b), hex(c)];
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "connection order is the wire order");
+
+    // The consumer alone: three cables cross, and a port relays ONE stream, so each has its own.
+    let inst = g.group(&[hex(sw)]);
+    assert_eq!(g.ports(&inst).len(), 3, "a port for each wire coming in: {:?}", cables(&g));
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "every wire still reaches the input, in its order");
+    g.call("nodes ungroup", j!({ "subpatch": inst }));
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "and the wall taken down leaves them as they were");
+    assert_eq!(cables(&g).len(), 3, "three whole cables: {:?}", cables(&g));
+
+    // The first producer alone: its cable is cut in two, and the half that reaches the input
+    // stands where the cable stood.
+    let inst = g.group(&[hex(a)]);
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "the cut cable kept its place");
+    g.call("nodes ungroup", j!({ "subpatch": inst }));
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "and so did the joined one");
+
+    // One output that fans out to two consumers outside is one stream, so it has one port.
+    let tap = g.add("Buffer");
+    g.link(b, "out", tap, "input");
+    let inst = g.group(&[hex(b)]);
+    assert_eq!(g.ports(&inst).len(), 1, "one port for the one output: {:?}", cables(&g));
+    assert_eq!(sources(&g, &hex(sw), "input"), order, "the wire order holds");
+    assert_eq!(sources(&g, &hex(tap), "input"), vec![hex(b)], "and the second consumer is fed too");
+}
+
+#[test]
+fn ungrouping_joins_a_cable_that_ran_straight_through_and_frees_the_panels() {
+    let g = Goofi::new();
+    let (osc, buf, sink) = (g.add("LFO"), g.add("Buffer"), g.add("Buffer"));
+    g.link(osc, "out", buf, "input");
+    let inst = g.group(&[hex(buf)]);
+
+    // A cable straight through the sub-patch: in at one port, out at another, no member between.
+    let (feed, drain) = (boundary(&g, &inst, "in"), boundary(&g, &inst, "out"));
+    g.call("link add", j!({ "from": ep(hex(osc), "out"), "to": ep(&inst, &feed) }));
+    g.call("link add", j!({ "from": ep(&feed, "value"), "to": ep(&drain, "value") }));
+    g.call("link add", j!({ "from": ep(&inst, &drain), "to": ep(hex(sink), "input") }));
+    assert_eq!(sources(&g, &hex(sink), "input"), vec![hex(osc)], "the stream runs through both ports");
+
+    // A panel that shows the facade names a node that the ungroup takes.
+    let panel = first_panel(&g).0;
+    g.call("layout panel edit", j!({ "panel": panel, "type": "viewer", "state": { "node": inst } }));
+    assert_eq!(first_panel(&g).1, j!({ "node": inst }), "the panel shows the sub-patch");
+
+    g.call("nodes ungroup", j!({ "subpatch": inst }));
+    let all = cables(&g);
+    assert!(all.contains(&(hex(osc), "out".into(), hex(sink), "input".into())), "the through cable is one cable: {all:?}");
+    assert!(all.contains(&(hex(osc), "out".into(), hex(buf), "input".into())), "and so is the member's: {all:?}");
+    assert_eq!(all.len(), 2, "nothing names a port that went: {all:?}");
+    assert_eq!(first_panel(&g).1, j!({ "node": null }), "the panel names nothing");
+}
+
+#[test]
+fn a_port_stays_with_its_sub_patch_when_it_is_selected_or_copied() {
+    let g = Goofi::new();
+    let (osc, buf, sink) = (g.add("LFO"), g.add("Buffer"), g.add("Buffer"));
+    g.link(osc, "out", buf, "input");
+    g.link(buf, "out", sink, "input");
+    let outer = g.group(&[hex(buf)]);
+    let ports = g.ports(&outer);
+
+    // Select all inside the sub-patch and group: the ports are ports OF it, so they stay, and the
+    // cables from them to the member cross the new wall at ports of the new one.
+    let mut all = vec![hex(buf)];
+    all.extend(ports.clone());
+    let nested = g.call("nodes group", j!({ "nodes": all, "pos": [0.0, 0.0] }))["inst_id"].as_str().unwrap().to_string();
+    assert_eq!(g.ports(&outer), ports, "the outer sub-patch keeps both of its ports");
+    assert_eq!(g.doc()["nodes"][&nested]["scope"], outer, "the new one is a member of it");
+    assert_eq!(g.ports(&nested).len(), 2, "and carries the member's two cables: {:?}", cables(&g));
+    assert_eq!(sources(&g, &hex(sink), "input"), vec![hex(buf)], "the stream out still starts at the member");
+    assert_eq!(sources(&g, &hex(buf), "input"), vec![hex(osc)], "and the stream in still reaches it");
+    let why = g.refuse("nodes group", j!({ "nodes": ports, "pos": [0.0, 0.0] }));
+    assert!(why.contains("boundary port"), "ports alone make no sub-patch: {why}");
+
+    // The same selection, copied. At the root there is no sub-patch for a port to be a port of, so
+    // the member lands and the ports are dropped and said; in a sub-patch they land as its ports.
+    let copied = g.call("nodes copy", j!({ "nodes": g.members(&nested) }))["doc"].clone();
+    let at_root = g.call("nodes paste", j!({ "doc": copied, "pos": [48.0, 48.0] }));
+    let warned = at_root["warnings"].as_array().map(|w| w.iter().filter(|w| w.as_str().is_some_and(|w| w.contains("boundary port"))).count());
+    assert_eq!(warned, Some(2), "each dropped port is said: {at_root}");
+    let landed = at_root["rename"][hex(buf)].as_str().expect("the member's copy").to_string();
+    assert!(g.doc()["nodes"][&landed].get("scope").is_none(), "the copy is at the root");
+    let inside = g.call("nodes paste", j!({ "doc": copied, "pos": [48.0, 48.0], "inst_id": outer }));
+    assert_eq!(g.ports(&outer).len(), 4, "pasted into a sub-patch, the two ports are ports of it: {inside}");
+}
+
+#[test]
+fn a_port_is_wired_by_its_name_and_a_sub_patch_is_born_among_its_members() {
+    let g = Goofi::new();
+    let (osc, buf, sink) = (g.add("LFO"), g.add("Buffer"), g.add("Buffer"));
+    g.link(buf, "out", sink, "input");
+    g.call("node edit", j!({ "node": hex(buf), "pos": [240.0, 96.0] }));
+
+    // No place named: the facade stands where its members stood, not at the origin.
+    let made = g.call("nodes group", j!({ "nodes": [hex(buf)] }));
+    let inst = made["inst_id"].as_str().unwrap().to_string();
+    assert_eq!(g.doc()["nodes"][&inst]["pos"], j!([240.0, 96.0]), "the middle of its one member");
+
+    // An inspection prints a port by its NAME, so every op that takes `node/slot` takes it.
+    let feed = boundary(&g, &inst, "in");
+    g.call("node edit", j!({ "node": feed, "name": "drive" }));
+    let name = made["name"].as_str().unwrap();
+    g.call("link add", j!({ "from": ep(hex(osc), "out"), "to": ep(name, "drive") }));
+    assert!(cables(&g).contains(&(hex(osc), "out".into(), feed.clone(), "value".into())), "stored against the port: {:?}", cables(&g));
+    let why = g.refuse("link add", j!({ "from": ep(hex(osc), "out"), "to": ep(name, "nothing") }));
+    assert!(why.contains("drive"), "a wrong port name is answered with the real ones: {why}");
+    assert_eq!(g.call("link remove", j!({ "from": ep(hex(osc), "out"), "to": ep(name, "drive") }))["removed"], true);
+}

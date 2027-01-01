@@ -1,9 +1,12 @@
 //! Oscillator — the nonlinear oscillators, which carry an amplitude where `Kuramoto` carries only
 //! a phase. A limit cycle, an excitable cell, a double well, and the bifurcation between them.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng};
+
+#[path = "_model.rs"]
+mod model;
 
 /// The newest value of a wired frame, which is what an external forcing reads as.
 fn newest(d: &Data) -> Result<f64, String> {
@@ -68,18 +71,12 @@ impl Node for Oscillator {
         let noise = p.f64("oscillator", "noise").unwrap_or(0.0).max(0.0);
         let external = inp.get("drive").map(newest).transpose()?.unwrap_or(0.0);
         let dt = p.f64("sim", "dt").unwrap_or(0.005).max(1e-6);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(500.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut values = vec![0f32; 2 * cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 500.0) else { return Ok(()) };
+        let mut values = vec![0f32; 2 * run.cols];
         let omega = std::f64::consts::TAU * hz;
         let kick = (2.0 * noise * dt).sqrt();
-        for t in 0..steps {
+        for t in 0..run.steps {
             let force = external + amplitude * (std::f64::consts::TAU * drive_hz * self.t).cos();
             let d = flow(&model, self.state, nonlinearity, damping, force);
             self.state[0] += dt * omega * d[0] + kick * self.rng.signed();
@@ -89,20 +86,18 @@ impl Node for Oscillator {
                 self.stale = true;
                 return Err(format!("{model} ran away — lower `sim.dt` or `oscillator.frequency`").into());
             }
-            if block {
+            if run.block {
                 values[t] = self.state[0] as f32;
-                values[cols + t] = self.state[1] as f32;
+                values[run.cols + t] = self.state[1] as f32;
             }
         }
-        if !block {
+        if !run.block {
             values[0] = self.state[0] as f32;
             values[1] = self.state[1] as f32;
         }
 
         let names = vec![Coord::Str("x".into()), Coord::Str("y".into())];
-        let shape = if block { vec![2, cols] } else { vec![2] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
+        out.set("out", run.rows(&values, names)?);
         Ok(())
     }
 
@@ -164,16 +159,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step. Too large and the integration leaves the cycle."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Nudges the start and seeds the noise. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Nudges the start and seeds the noise. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Start over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time, and the sample rate of an emitted block.", &[500.0], 20_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

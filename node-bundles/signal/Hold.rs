@@ -10,6 +10,9 @@
 use goofi_core::{Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Hold {
     /// Where the current glide started, per element.
@@ -83,13 +86,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("hold", "ramp", ParamSpec::Num { default: &[0.0], min: 0.0, max: 600.0, int: false, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

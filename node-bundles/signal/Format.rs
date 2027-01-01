@@ -4,6 +4,9 @@
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Format;
 
@@ -122,13 +125,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("format", "template", ParamSpec::Str { default: "{}", options: &[], refresh: false })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::String,
-    trigger_process: true,
-    multi: true,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { kind: SlotType::String, multi: true, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::String }];
 
 static MANIFEST: Manifest = Manifest {

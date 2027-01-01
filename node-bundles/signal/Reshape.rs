@@ -4,6 +4,9 @@
 use goofi_core::{Axes, Data, Meta, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Reshape;
 
@@ -135,13 +138,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("reshape", "shape", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

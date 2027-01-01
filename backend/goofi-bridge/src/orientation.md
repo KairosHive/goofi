@@ -68,7 +68,11 @@ binds instead of a literal; a bound param reads back `expr: <source> → <value>
 several, `nd('x').params.<group>.<param>` a param re-read on edit, `me` this node. `node edit` is
 the node's own record: rename, move, viewer write, any mix in one call and one undo. `link add`
 refuses a dtype mismatch naming both ends, a wrong slot naming the slots that exist, and an end
-naming no node: a reply means the wire is there. Take names from a read, never from memory.
+naming no node: a reply means the wire is there. An input takes one wire, and a second one
+replaces it; a multi input takes many and reads them in wire order, which `--at` sets. `link move`
+puts a wire on another output or input as one act and keeps its place in that order. `--convert`
+wires two planes (ARRAY, AUDIO, TEXTURE) through the seam node that joins them. A sub-patch port
+is named as a slot of the sub-patch, `chain/drive`. Take names from a read, never from memory.
 
 The patch plays on one clock: `t` is its position, `clock set` pauses and places it, and the
 `clock.*` variables hold its tempo and the timeline's length in beats. `timeline track add`

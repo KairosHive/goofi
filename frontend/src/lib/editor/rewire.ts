@@ -1,13 +1,15 @@
 /** The cable gestures as arithmetic on links: what a drop onto a cable, a swap or an unplug
- *  removes and adds. Pure, so the canvas only reads a plan and runs it. */
+ *  removes, adds and moves. Pure, so the canvas only reads a plan and sends it as one command. */
 import type { LinkInfo, NodeTypeInfo } from '#lib/api/control.ts';
-import { feeds, type SlotDtype } from '#lib/api/vocab.ts';
+import { feeds, seamType, type SlotDtype } from '#lib/api/vocab.ts';
 
 /** One end of a cable: a slot of a node, and the kind it carries. */
 export interface End {
 	node: string;
 	slot: string;
 	dtype: string;
+	/** An input that takes many cables, in a wire order. */
+	multi?: boolean;
 }
 
 /** A cable, from its output end to its input end. */
@@ -23,24 +25,22 @@ export interface Converter {
 	output: string;
 }
 
+/** One step of a plan. `via` names the converter the wire passes through; null is a bare cable. */
 export type Edit =
 	| { op: 'remove'; link: LinkInfo }
-	/** `via` names the converter the wire passes through; null is a bare cable. */
-	| { op: 'add'; link: LinkInfo; via: Converter | null };
+	/** `at` is the wire's place in a multi input's order; absent is last. */
+	| { op: 'add'; link: LinkInfo; via: Converter | null; at?: number }
+	/** `link` put onto `to`. Where its input stays, it keeps its place in that input's wire order. */
+	| { op: 'move'; link: LinkInfo; to: LinkInfo; via: Converter | null };
 
-/** The plane a kind lives on: the engine that takes it, and the name its seam node carries. */
-const PLANE: Partial<Record<SlotDtype, { engine: string; name: string }>> = {
-	ARRAY: { engine: 'signal', name: 'Signal' },
-	AUDIO: { engine: 'audio', name: 'Audio' },
-	TEXTURE: { engine: 'graphics', name: 'Graphics' }
-};
+/** Why a gesture has no plan, as its notice says it. */
+export const KINDS_DIFFER = 'the slots carry different data types';
+export const ONE_CABLE = 'the slot takes one cable';
 
-/** The seam node from `from` to `to`: `<engine of to>:<plane of from>In`, when the library has it. */
+/** The seam node from `from` to `to`, when the library has it. The manager owns which type that is. */
 export function converter(types: readonly NodeTypeInfo[], from: string, to: string): Converter | null {
-	const src = PLANE[from as SlotDtype];
-	const dst = PLANE[to as SlotDtype];
-	if (!src || !dst || from === to) return null;
-	const t = types.find((t) => t.type === `${dst.engine}:${src.name}In` && t.available);
+	const id = seamType(from as SlotDtype, to as SlotDtype);
+	const t = id ? types.find((t) => t.type === id && t.available) : undefined;
 	const input = Object.entries(t?.input_slots ?? {}).find(([, d]) => d === from)?.[0];
 	const output = Object.entries(t?.output_slots ?? {}).find(([, d]) => d === to)?.[0];
 	return t && input && output ? { type: t.type, input, output } : null;
@@ -67,22 +67,28 @@ export function wireEdit(types: readonly NodeTypeInfo[], from: End, to: End): Ed
 	return { op: 'add', link: linkOf({ from, to }), via: b === 'direct' ? null : b };
 }
 
+/** The cable `c` put on `from` to `to`, with a converter where the kinds differ; null when none
+ *  carries it. */
+function moveEdit(types: readonly NodeTypeInfo[], c: Cable, from: End, to: End): Edit | null {
+	const b = bridge(types, from.dtype, to.dtype);
+	if (!b) return null;
+	return { op: 'move', link: linkOf(c), to: linkOf({ from, to }), via: b === 'direct' ? null : b };
+}
+
 const all = (edits: (Edit | null)[]): Edit[] | null => (edits.every((e) => e !== null) ? (edits as Edit[]) : null);
 
 /** Whether a plan places a converter: what the glow of its cable says. */
-export const converts = (edits: readonly Edit[]): boolean => edits.some((e) => e.op === 'add' && e.via !== null);
+export const converts = (edits: readonly Edit[]): boolean => edits.some((e) => e.op !== 'remove' && e.via !== null);
 
-/** A node put into a cable: the cable goes, and its two ends take the node's `input` and `output`. */
+/** A node put into a cable: the cable leaves the node's `output` in the place it held, and its
+ *  old source takes the node's `input`. */
 export function insertEdits(types: readonly NodeTypeInfo[], cable: Cable, input: End, output: End): Edit[] | null {
-	return all([{ op: 'remove', link: linkOf(cable) }, wireEdit(types, cable.from, input), wireEdit(types, output, cable.to)]);
+	return all([moveEdit(types, cable, output, cable.to), wireEdit(types, cable.from, input)]);
 }
 
-/** A cable dragged from `drag` onto `cable`: the new cable keeps the old one's far end. */
+/** A cable dragged from `drag` onto `cable`: the cable takes `drag` and keeps its far end. */
 export function replaceEdits(types: readonly NodeTypeInfo[], cable: Cable, drag: End, side: 'source' | 'target'): Edit[] | null {
-	return all([
-		{ op: 'remove', link: linkOf(cable) },
-		side === 'source' ? wireEdit(types, drag, cable.to) : wireEdit(types, cable.from, drag)
-	]);
+	return all([side === 'source' ? moveEdit(types, cable, drag, cable.to) : moveEdit(types, cable, cable.from, drag)]);
 }
 
 /** The cable with its `side` end put on `end`. */
@@ -95,38 +101,75 @@ export function cablesAt(cables: readonly Cable[], side: 'source' | 'target', at
 	return cables.filter((c) => endOf(c, side).node === at.node && endOf(c, side).slot === at.slot);
 }
 
-/** Every cable on `side` of slot `a` moved to slot `b`: an unplug put down on another slot.
- *  Bare cables only; null when a kind differs. */
-export function moveEdits(moved: readonly Cable[], side: 'source' | 'target', to: End): Edit[] | null {
-	return all([
-		...moved.map((c): Edit => ({ op: 'remove', link: linkOf(c) })),
-		...moved.map((c) => {
+/** Whether `n` cables may end on the input `to`: an input that is not multi takes one. */
+const takes = (to: End, n: number): boolean => n <= 1 || to.multi === true;
+
+/** Every cable on `side` of one slot moved to the slot `to`: an unplug put down on another slot.
+ *  Bare cables only. A string says why there is no plan. */
+export function moveEdits(moved: readonly Cable[], side: 'source' | 'target', to: End): Edit[] | string {
+	if (side === 'target' && !takes(to, moved.length)) return ONE_CABLE;
+	const edits = all(
+		moved.map((c) => {
 			const next = reseat(c, side, to);
-			return wireEdit([], next.from, next.to);
+			return moveEdit([], c, next.from, next.to);
 		})
-	]);
+	);
+	return edits ?? KINDS_DIFFER;
 }
 
-/** The cables of slots `a` and `b` of one node exchanged, an empty slot included. */
-export function swapEdits(cables: readonly Cable[], side: 'source' | 'target', a: End, b: End): Edit[] | null {
+/** The cables of slots `a` and `b` of one node exchanged, an empty slot included. Every cable
+ *  comes off, then goes on: a move of one would push out the cable that waits to move. A cable
+ *  whose input stays goes back to its place in that input's wire order. A string says why there
+ *  is no plan; null is two empty slots. */
+export function swapEdits(cables: readonly Cable[], side: 'source' | 'target', a: End, b: End): Edit[] | string | null {
 	const atA = cablesAt(cables, side, a);
 	const atB = cablesAt(cables, side, b);
 	if (atA.length + atB.length === 0) return null;
-	const reseated = [...atA.map((c) => reseat(c, side, b)), ...atB.map((c) => reseat(c, side, a))];
-	return all([
+	if (side === 'target' && !(takes(b, atA.length) && takes(a, atB.length))) return ONE_CABLE;
+	const place = (c: Cable): number | undefined => (side === 'source' && c.to.multi ? cablesAt(cables, 'target', c.to).indexOf(c) : undefined);
+	const back = [...atA.map((c) => ({ c: reseat(c, side, b), at: place(c) })), ...atB.map((c) => ({ c: reseat(c, side, a), at: place(c) }))];
+	// In rising order of place, so each wire lands where the ones before it have made room.
+	back.sort((x, y) => (x.at ?? 0) - (y.at ?? 0));
+	const edits = all([
 		...[...atA, ...atB].map((c): Edit => ({ op: 'remove', link: linkOf(c) })),
-		...reseated.map((c) => wireEdit([], c.from, c.to))
+		...back.map(({ c, at }) => {
+			const add = wireEdit([], c.from, c.to);
+			return add?.op === 'add' && at !== undefined ? { ...add, at } : add;
+		})
 	]);
+	return edits ?? KINDS_DIFFER;
 }
 
 /** A cable replaced by the cables an unplug holds: each keeps its fixed end and takes the far
  *  end of `cable` on the loose one. */
 export function redirectEdits(types: readonly NodeTypeInfo[], moved: readonly Cable[], side: 'source' | 'target', cable: Cable): Edit[] | null {
+	if (side === 'target' && !takes(cable.to, moved.length)) return null;
 	return all([
-		...moved.map((c): Edit => ({ op: 'remove', link: linkOf(c) })),
 		{ op: 'remove', link: linkOf(cable) },
-		...moved.map((c) => (side === 'target' ? wireEdit(types, c.from, cable.to) : wireEdit(types, cable.from, c.to)))
+		...moved.map((c) => (side === 'target' ? moveEdit(types, c, c.from, cable.to) : moveEdit(types, c, cable.from, c.to)))
 	]);
+}
+
+/** One call of a plan, as the manager's op vocabulary spells it. */
+export interface CableOp {
+	op: 'link add' | 'link move' | 'link remove';
+	payload: Record<string, unknown>;
+}
+
+const endpoint = (node: string, slot: string): string => `${node}/${slot}`;
+const ends = (l: LinkInfo): { from: string; to: string } => ({ from: endpoint(l.node_out, l.slot_out), to: endpoint(l.node_in, l.slot_in) });
+
+/** A plan as the calls of one `compound`. `place` answers where a converter between two nodes
+ *  goes; with none the manager puts it between them. */
+export function cableOps(edits: readonly Edit[], place: (a: string, b: string) => [number, number] | undefined = () => undefined): CableOp[] {
+	return edits.map((e): CableOp => {
+		if (e.op === 'remove') return { op: 'link remove', payload: ends(e.link) };
+		const made = e.op === 'move' ? e.to : e.link;
+		const convert = e.via ? { convert: true, pos: place(made.node_out, made.node_in) } : {};
+		if (e.op === 'add') return { op: 'link add', payload: { ...ends(e.link), at: e.at, ...convert } };
+		const to = ends(e.to);
+		return { op: 'link move', payload: { ...ends(e.link), new_from: to.from, new_to: to.to, ...convert } };
+	});
 }
 
 /** One row of the slot popover. */

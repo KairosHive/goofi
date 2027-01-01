@@ -365,7 +365,7 @@ impl NodeRef {
 }
 
 impl Endpoint {
-    /// The slot half may itself be a port uid (wiring a facade from outside), so it is never
+    /// The slot half may itself name a port (wiring a facade from outside), so it is never
     /// validated here.
     pub fn resolve(&self, g: &Graph, key: &str) -> Result<(Uid, String), String> {
         let (node, slot) = self.0.split_once('/').ok_or_else(|| format!("`{key}` is `node/slot`, not `{}`", self.0))?;
@@ -442,6 +442,7 @@ pub static TREE: &[Entry] = &[
     ]),
     Group("link", "one wire between an output and an input", &[
         Leaf(write::<node::LinkAdd>()),
+        Leaf(write::<node::LinkMove>()),
         Leaf(write::<node::LinkRemove>()),
     ]),
     Group("variable", "the patch variables — what an expression reads as `vars.group.element`", &[

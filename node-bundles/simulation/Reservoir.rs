@@ -1,9 +1,12 @@
 //! Reservoir — an echo state network: a pool of neurons wired at random, driven by an input and
 //! left to ring. `spectral_radius` is the one knob that sets how long it remembers.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, newest, square};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, floats, newest, square};
+
+#[path = "_model.rs"]
+mod model;
 
 fn activate(kind: &str, x: f64) -> f64 {
     match kind {
@@ -101,17 +104,11 @@ impl Node for Reservoir {
         let bias = p.f64("reservoir", "bias").unwrap_or(0.1);
         let noise = p.f64("reservoir", "noise").unwrap_or(0.0).max(0.0);
         let kind = p.str("reservoir", "activation").unwrap_or("tanh");
-        let sfreq = p.f64("output", "sfreq").unwrap_or(60.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut states = vec![0f32; n * cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 60.0) else { return Ok(()) };
+        let mut states = vec![0f32; n * run.cols];
         let mut next = vec![0.0; n];
-        for t in 0..steps {
+        for t in 0..run.steps {
             for (i, slot) in next.iter_mut().enumerate() {
                 let recurrent: f64 = self.w[i * n..(i + 1) * n].iter().zip(&self.x).map(|(w, x)| w * x).sum();
                 let driven: f64 = self.win[i * self.fan..(i + 1) * self.fan].iter().zip(&drive).map(|(w, u)| w * u).sum();
@@ -119,22 +116,20 @@ impl Node for Reservoir {
                 *slot = (1.0 - leak) * self.x[i] + leak * activate(kind, sum);
             }
             self.x.copy_from_slice(&next);
-            if block {
+            if run.block {
                 for (i, x) in self.x.iter().enumerate() {
-                    states[i * cols + t] = *x as f32;
+                    states[i * run.cols + t] = *x as f32;
                 }
             }
         }
-        if !block {
+        if !run.block {
             for (i, x) in self.x.iter().enumerate() {
                 states[i] = *x as f32;
             }
         }
 
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("unit{i}").into())).collect();
-        let shape = if block { vec![n, cols] } else { vec![n] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("state", Data::array_f32(shape, bytes(&states), meta)?);
+        out.set("state", run.rows(&states, names)?);
         Ok(())
     }
 
@@ -192,16 +187,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Noise added to every unit before the nonlinearity."),
         ..ParamDecl::new("reservoir", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the weights and the biases. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the weights and the biases. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Draw the pool again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Updates per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Updates per second of real time, and the sample rate of an emitted block.", &[60.0], 10_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

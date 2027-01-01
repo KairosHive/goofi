@@ -4,6 +4,9 @@
 use goofi_core::{resolve_axis, Axes, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Buffer {
     /// One window per position along the axes OUTSIDE the buffered one, as raw f32-LE bytes.
@@ -114,22 +117,15 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("How much recent data to keep, in the selected unit."),
         ..ParamDecl::new("buffer", "size", ParamSpec::Num { default: &[2.0], min: 0.001, max: 60.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some(
-            "Which axis to roll along, negative from the end. -1 is time, the default and the \
-             one a signal is usually buffered over; -2 is channels. An axis past the rank is a \
-             new one, so a 1-D frame buffered along axis 1 becomes channels by time.",
-        ),
-        ..ParamDecl::new("buffer", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis(
+        "buffer",
+        &[-1.0],
+        "Which axis to roll along, negative from the end. -1 is time, the default and the \
+         one a signal is usually buffered over; -2 is channels. An axis past the rank is a \
+         new one, so a 1-D frame buffered along axis 1 becomes channels by time.",
+    ),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl {
     name: "out",
     kind: SlotType::Array,

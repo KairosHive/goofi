@@ -129,6 +129,15 @@ fn pack_around(taken: &[Rect], (w, h): (i64, i64)) -> [f64; 2] {
     best.map_or(px(x0, y0), |(_, x, y)| px(x, y))
 }
 
+/// The middle of `uids` on the grid: where a sub-patch born from them goes when its caller names
+/// no place, and where a converter goes between the two nodes it joins.
+pub fn middle(g: &Graph, uids: &[Uid]) -> [f64; 2] {
+    let held: Vec<[f64; 2]> = uids.iter().filter_map(|u| g.pos(*u)).collect();
+    let mean = |axis: usize| held.iter().map(|p| p[axis]).sum::<f64>() / held.len().max(1) as f64;
+    let snap = |v: f64| (v / GRID).round() * GRID;
+    [snap(mean(0)), snap(mean(1))]
+}
+
 /// Where a node of a scope goes when its caller names no place: right of the member added before
 /// it, which is what it is most often wired from. `uid` is the node as born, so its footprint is
 /// read, not guessed.

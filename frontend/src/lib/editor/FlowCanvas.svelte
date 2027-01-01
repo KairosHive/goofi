@@ -144,6 +144,7 @@
 			bind:viewport={() => viewport, (v) => (viewport = cam.viewport = v)}
 			zoomOnDoubleClick={false}
 			autoPanOnNodeDrag={false}
+			clickConnect={false}
 			{...rest}
 		>
 			<Background gap={GRID} size={1} patternColor="var(--border)" />

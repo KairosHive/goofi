@@ -1,9 +1,12 @@
 //! Kuramoto — N phase oscillators pulling each other into step. The coupling is a matrix off the
 //! graph, so a connectome or a correlation matrix decides who hears whom.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, square};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, floats, square};
+
+#[path = "_model.rs"]
+mod model;
 
 #[derive(Default)]
 struct Kuramoto {
@@ -68,20 +71,14 @@ impl Node for Kuramoto {
         let gain = p.f64("kuramoto", "coupling").unwrap_or(1.0);
         let noise = p.f64("kuramoto", "noise").unwrap_or(0.0).max(0.0);
         let dt = p.f64("sim", "dt").unwrap_or(0.005).max(1e-6);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(200.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let (mut phases, mut waves) = (vec![0f32; n * cols], vec![0f32; n * cols]);
-        let mut order = vec![0f32; cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 200.0) else { return Ok(()) };
+        let (mut phases, mut waves) = (vec![0f32; n * run.cols], vec![0f32; n * run.cols]);
+        let mut order = vec![0f32; run.cols];
 
         let kick = (2.0 * noise * dt).sqrt();
         let mut delta = vec![0.0; n];
-        for t in 0..steps {
+        for t in 0..run.steps {
             for (i, d) in delta.iter_mut().enumerate() {
                 let mut pull = 0.0;
                 for (j, other) in self.theta.iter().enumerate() {
@@ -96,21 +93,18 @@ impl Node for Kuramoto {
             for (theta, d) in self.theta.iter_mut().zip(&delta) {
                 *theta = (*theta + dt * d + kick * self.rng.normal()).rem_euclid(std::f64::consts::TAU);
             }
-            if block {
-                self.write(&mut phases, &mut waves, &mut order, t, cols);
+            if run.block {
+                self.write(&mut phases, &mut waves, &mut order, t, run.cols);
             }
         }
-        if !block {
-            self.write(&mut phases, &mut waves, &mut order, 0, cols);
+        if !run.block {
+            self.write(&mut phases, &mut waves, &mut order, 0, run.cols);
         }
 
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("osc{i}").into())).collect();
-        let shape = if block { vec![n, cols] } else { vec![n] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("phases", Data::array_f32(shape.clone(), bytes(&phases), meta.clone())?);
-        out.set("waveforms", Data::array_f32(shape, bytes(&waves), meta)?);
-        let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("order", Data::array_f32(vec![cols], bytes(&order), scalar)?);
+        out.set("phases", run.rows(&phases, names.clone())?);
+        out.set("waveforms", run.rows(&waves, names)?);
+        out.set("order", run.series(&order)?);
         Ok(())
     }
 
@@ -164,16 +158,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step. The model runs at `output.sfreq` times this, relative to real time."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the phases and the drawn frequencies. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the phases and the drawn frequencies. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Draw the model again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Integration steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Integration steps per second of real time, and the sample rate of an emitted block.", &[200.0], 10_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

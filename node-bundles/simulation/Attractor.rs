@@ -1,9 +1,12 @@
 //! Attractor — the classical chaotic systems, continuous and discrete, on one clock. `a`, `b` and
 //! `c` scale each system's own canonical constants, so 1 is always the textbook figure.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng};
+
+#[path = "_model.rs"]
+mod model;
 
 /// What one system IS: its rank, where it starts, the size it grows to, and whether time is
 /// continuous. The constants are folded into `flow` and `map` below.
@@ -122,38 +125,30 @@ impl Node for Attractor {
             p.f64("attractor", "c").unwrap_or(1.0),
         ];
         let dt = p.f64("sim", "dt").unwrap_or(0.01).max(1e-6);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(500.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
         let scale = if p.bool("output", "normalize").unwrap_or(true) { s.scale } else { 1.0 };
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut values = vec![0f32; s.rank * cols];
-        for t in 0..steps {
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 500.0) else { return Ok(()) };
+        let mut values = vec![0f32; s.rank * run.cols];
+        for t in 0..run.steps {
             self.state = if s.flow { advance(&name, self.state, k, dt) } else { map(&name, self.state, k) };
             if !self.state.iter().all(|v| v.is_finite()) {
                 self.stale = true;
                 return Err(format!("{name} ran away with a={}, b={}, c={} — the constants left its basin", k[0], k[1], k[2]).into());
             }
-            if block {
+            if run.block {
                 for i in 0..s.rank {
-                    values[i * cols + t] = (self.state[i] / scale) as f32;
+                    values[i * run.cols + t] = (self.state[i] / scale) as f32;
                 }
             }
         }
-        if !block {
+        if !run.block {
             for i in 0..s.rank {
                 values[i] = (self.state[i] / scale) as f32;
             }
         }
 
         let names: Vec<Coord> = ["x", "y", "z"][..s.rank].iter().map(|n| Coord::Str((*n).into())).collect();
-        let shape = if block { vec![s.rank, cols] } else { vec![s.rank] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
+        out.set("out", run.rows(&values, names)?);
         Ok(())
     }
 
@@ -207,16 +202,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step, for the flows. Too large and the integration leaves the attractor."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Nudges the starting point. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Nudges the starting point. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Start over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time, and the sample rate of an emitted block.", &[500.0], 20_000.0),
     ParamDecl {
         doc: Some("Divide by the system's own size, so every system reads roughly within -1 to 1 and modulates a param directly."),
         ..ParamDecl::new("output", "normalize", ParamSpec::Bool { default: true })

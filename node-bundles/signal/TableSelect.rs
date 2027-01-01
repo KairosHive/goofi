@@ -4,6 +4,9 @@
 use goofi_core::{Data, SlotType, Value};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct TableSelect;
 
@@ -43,13 +46,7 @@ static PARAMS: &[ParamDecl] = &[ParamDecl {
     doc: Some("Which field to take. `a.b.c` reaches through a table inside a table."),
     ..ParamDecl::new("table", "key", ParamSpec::Str { default: "", options: &[], refresh: false })
 }];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Table,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { kind: SlotType::Table, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[
     OutputDecl { name: "array", kind: SlotType::Array },
     OutputDecl { name: "string", kind: SlotType::String },

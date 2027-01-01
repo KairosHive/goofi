@@ -5,6 +5,9 @@ use goofi_core::{resolve_axis, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{bytes};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Operation;
 
@@ -292,22 +295,13 @@ static PARAMS: &[ParamDecl] = &[
         ),
         ..ParamDecl::new("operation", "mode", ParamSpec::Str { default: "add", options: &[ "add", "subtract", "multiply", "divide", "min", "max", "mean", "matmul", "correlation", "crosscorrelation", "autocorrelation", ], refresh: false, })
     },
-    ParamDecl {
-        doc: Some("Which axis the correlations run along; the other modes ignore it. -1 is time."),
-        ..ParamDecl::new("operation", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("operation", &[-1.0], "Which axis the correlations run along; the other modes ignore it. -1 is time."),
     ParamDecl {
         doc: Some("How far either way a lagged correlation reaches, in samples; 0 reaches as far as it can."),
         ..ParamDecl::new("operation", "lags", ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: true, options: &[], face: Face::Plain })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, ..shared::INPUT }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

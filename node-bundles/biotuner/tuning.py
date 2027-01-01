@@ -6,7 +6,8 @@ Takes PEAKS (frequencies in Hz), as `Peaks` emits them, and optionally the `amps
   peaks_ratios        every peak over the lowest, folded into one octave. The plain reading, and
                       the only one `rebound` and `sub` apply to
   diss_curve          the minima of the dissonance curve — where two partials stop beating. The
-                      one construction that USES `amps`, and it is required for it
+                      one construction that USES `amps`, and it is required for it. The amps are
+                      dB powers, as `Peaks` emits them: the louder a peak, the more it weighs
   euler_fokker        a just scale over the primes the peaks factor into
   harmonic_tuning     the peaks read as harmonic POSITIONS of the lowest, as a harmonic series
   generator_interval  a scale stacked from one interval, ignoring the peaks entirely
@@ -101,10 +102,14 @@ class Tuning(goofi.SignalNode):
         if p.method == "peaks_ratios":
             got = compute_peak_ratios(peaks.tolist(), rebound=p.rebound, octave=p.octave, sub=p.sub)
         elif p.method == "diss_curve":
+            # `diss_curve` reads each amplitude as a positive weight and models beating at audible
+            # pitch. So, as biotuner's own `compute_diss_curve` does, the dB powers go to 0.2..0.8
+            # across their own range and the peaks go up seven octaves. A peak with no amplitude
+            # takes the lowest weight.
             amp = np.asarray([v for v in row_amps if np.isfinite(v)], dtype=np.float64)[: peaks.size]
-            if amp.size < peaks.size:
-                amp = np.pad(amp, (0, peaks.size - amp.size), constant_values=0.0)
-            got = diss_curve(peaks.tolist(), amp.tolist(), denom=p.denom, max_ratio=p.span,
+            weight = np.interp(amp, (amp.min(), amp.max()), (0.2, 0.8)) if amp.size else amp
+            weight = np.pad(weight, (0, peaks.size - weight.size), constant_values=0.2)
+            got = diss_curve((peaks * 128.0).tolist(), weight.tolist(), denom=p.denom, max_ratio=p.span,
                              euler_comp=False, method="min", plot=False)[2]
         elif p.method == "euler_fokker":
             whole = [int(v) for v in peaks if v >= 1.0]

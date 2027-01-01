@@ -7,11 +7,13 @@
 	import { getControl, type Recovery } from '#lib/api/control.ts';
 	import { patchName } from '#lib/api/patchFile.ts';
 	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { leave } from '#lib/stores/leave.svelte.ts';
 	import { notify } from '#lib/stores/notify.svelte.ts';
 	import { Button, ConfirmDialog, Icon, IconButton } from '#lib/ui/index.ts';
 
 	const g = graph();
 	const ctl = getControl();
+	const unsaved = leave();
 	let recoveries = $state<Recovery[]>([]);
 	let dismissed = $state(false);
 	const open = $derived(!dismissed && recoveries.length > 0);
@@ -45,8 +47,9 @@
 	}
 
 	/** Recover or discard one row: it leaves the list on the click, and comes back when the call is
-	 * refused. A recovery closes the dialog. */
+	 * refused. A recovery closes the dialog, and asks first when the open patch has unsaved work. */
 	async function answer(workspace: string, op: 'session recover' | 'session discard'): Promise<void> {
+		if (op === 'session recover' && !(await unsaved.confirm())) return;
 		const row = recoveries.find((r) => r.workspace === workspace);
 		recoveries = recoveries.filter((r) => r.workspace !== workspace);
 		try {

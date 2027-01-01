@@ -3,6 +3,9 @@
 use goofi_core::{resolve_axis, stream, Data, SlotType, Stream};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 /// One second-order section, normalized so `a0 == 1`.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Biquad {
@@ -264,19 +267,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("How sharply the edge cuts. A higher order is steeper and rings for longer."),
         ..ParamDecl::new("filter", "order", ParamSpec::Num { default: &[4.0], min: 2.0, max: 16.0, int: true, options: &[2, 4, 6, 8], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Which axis to filter along. -1 is time."),
-        ..ParamDecl::new("filter", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("filter", &[-1.0], "Which axis to filter along. -1 is time."),
     ParamDecl { doc: Some("Forget the past, so the node starts again from the next frame."), ..ParamDecl::new("filter", "reset", ParamSpec::Pulse) },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

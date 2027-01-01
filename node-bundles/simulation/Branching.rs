@@ -5,6 +5,9 @@ use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
 
+#[path = "_model.rs"]
+mod model;
+
 #[derive(Default)]
 struct Branching {
     active: Vec<bool>,
@@ -48,22 +51,16 @@ impl Node for Branching {
         let sigma = p.f64("branching", "branching").unwrap_or(1.0).max(0.0);
         let mut drive = p.f64("branching", "drive").unwrap_or(0.0005).clamp(0.0, 1.0);
         let refractory = p.i64("branching", "refractory").unwrap_or(1).clamp(0, 100) as u32;
-        let sfreq = p.f64("output", "sfreq").unwrap_or(60.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
         if let Some((_, v)) = inp.get("drive").map(floats).transpose()? {
             drive = (drive + v.first().copied().unwrap_or(0.0)).clamp(0.0, 1.0);
         }
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut activity = vec![0f32; cols];
-        let mut avalanche = vec![0f32; cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 60.0) else { return Ok(()) };
+        let mut activity = vec![0f32; run.cols];
+        let mut avalanche = vec![0f32; run.cols];
         let mut next = vec![false; n];
         let chance = sigma / fan as f64;
-        for t in 0..steps {
+        for t in 0..run.steps {
             next.iter_mut().for_each(|v| *v = false);
             for i in 0..n {
                 if self.active[i] {
@@ -94,16 +91,15 @@ impl Node for Branching {
             } else {
                 self.running += woken;
             }
-            let at = if block { t } else { 0 };
+            let at = if run.block { t } else { 0 };
             activity[at] = woken as f32 / n as f32;
             avalanche[at] = self.last as f32;
         }
 
         let states: Vec<f32> = self.active.iter().map(|on| *on as u8 as f32).collect();
         out.set("state", Data::array_f32(vec![n], bytes(&states), Meta::new())?);
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), meta.clone())?);
-        out.set("avalanche", Data::array_f32(vec![cols], bytes(&avalanche), meta)?);
+        out.set("activity", run.series(&activity)?);
+        out.set("avalanche", run.series(&avalanche)?);
         Ok(())
     }
 
@@ -153,16 +149,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Steps a unit stays silent after it fires. Zero lets one unit sustain itself for ever."),
         ..ParamDecl::new("branching", "refractory", ParamSpec::Num { default: &[1.0], min: 0.0, max: 100.0, int: true, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the wiring and the draws. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the wiring and the draws. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Wire the network again and silence it."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 2000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time, and the sample rate of an emitted block.", &[60.0], 2000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

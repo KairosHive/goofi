@@ -436,6 +436,75 @@ fn a_deleted_node_hands_its_wires_through() {
     assert_eq!(wires(&g), vec![(hex(src), hex(mid)), (hex(mid), hex(sink))], "one undo restores the chain");
     g.call("redo", j!({}));
     assert_eq!(wires(&g), vec![(hex(src), hex(sink))], "and redo bridges again");
+
+    // The bridge stands where the deleted node's cable stood, so a multi input keeps its order.
+    let (first, pass, last, sw) = (g.add("LFO"), g.add("Smoothing"), g.add("LFO"), g.add("signal:Switch"));
+    g.link(first, "out", pass, "input");
+    g.link(pass, "out", sw, "input");
+    g.link(last, "out", sw, "input");
+    g.call("node remove", j!({ "node": hex(pass) }));
+    let into: Vec<String> = wires(&g).into_iter().filter(|(_, to)| *to == hex(sw)).map(|(from, _)| from).collect();
+    assert_eq!(into, vec![hex(first), hex(last)], "the bridged wire is still the first");
+}
+
+#[test]
+fn a_cable_is_placed_moved_and_converted_as_one_act() {
+    let g = Goofi::new();
+    let (a, b, c, d) = (g.add("LFO"), g.add("LFO"), g.add("LFO"), g.add("LFO"));
+    let sw = g.add("signal:Switch");
+    let order = |g: &Goofi, node: goofi_graph::Uid| -> Vec<String> {
+        let links = g.doc()["links"].as_object().map(|l| l.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        links.iter().filter(|l| l["node_in"] == hex(node)).map(|l| l["node_out"].as_str().unwrap().to_string()).collect()
+    };
+    let wire = |from, to, slot: &str| j!({ "from": ep(hex(from), "out"), "to": ep(hex(to), slot) });
+    let with = |mut base: Value, more: Value| {
+        base.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        base
+    };
+    g.link(a, "out", sw, "input");
+    g.link(b, "out", sw, "input");
+
+    // A multi input has a wire order. A new wire is last, or at the place `at` names; a wire that
+    // is there already moves to `at`, and is left alone without one.
+    assert_eq!(g.call("link add", with(wire(c, sw, "input"), j!({ "at": 0 })))["at"], 0);
+    assert_eq!(order(&g, sw), vec![hex(c), hex(a), hex(b)], "placed first");
+    g.call("link add", with(wire(c, sw, "input"), j!({ "at": 2 })));
+    assert_eq!(order(&g, sw), vec![hex(a), hex(b), hex(c)], "moved last");
+    assert_eq!(g.call("link add", wire(a, sw, "input"))["at"], 0, "the wire that is there answers its place");
+    assert_eq!(order(&g, sw), vec![hex(a), hex(b), hex(c)], "and stays in it");
+
+    // A cable moved onto another source keeps its place, and it is one undo step.
+    let moved = g.call("link move", with(wire(b, sw, "input"), j!({ "new_from": ep(hex(d), "out") })));
+    assert_eq!(moved["at"], 1, "{moved}");
+    assert_eq!(order(&g, sw), vec![hex(a), hex(d), hex(c)], "the new source took the old wire's place");
+    g.call("undo", j!({}));
+    assert_eq!(order(&g, sw), vec![hex(a), hex(b), hex(c)], "one undo puts the cable back where it was");
+
+    // Onto another input it is that input's last wire, and a single input gives up what it held.
+    let (one, other) = (g.add("Smoothing"), g.add("Smoothing"));
+    g.link(d, "out", one, "input");
+    g.call("link move", with(wire(a, sw, "input"), j!({ "new_to": ep(hex(one), "input") })));
+    assert_eq!(order(&g, one), vec![hex(a)], "the single input holds the moved cable alone");
+    assert_eq!(order(&g, sw), vec![hex(b), hex(c)], "and the multi input closed the gap");
+    let why = g.refuse("link add", with(wire(b, other, "input"), j!({ "at": 0 })));
+    assert!(why.contains("one cable"), "a single input has no wire order: {why}");
+    let why = g.refuse("link move", with(wire(a, sw, "input"), j!({ "new_from": ep(hex(d), "out") })));
+    assert!(why.contains("no such link"), "a cable that is not there cannot move: {why}");
+
+    // A cable between two planes needs a node that carries one onto the other. Bare, it is
+    // refused; with `convert` the manager adds the seam node and wires through it.
+    let level = g.add("graphics:Level");
+    let why = g.refuse("link add", wire(a, level, "input"));
+    assert!(why.contains("different data types"), "{why}");
+    assert_eq!(order(&g, level), Vec::<String>::new(), "a refusal leaves nothing behind");
+    let made = g.call("link add", with(wire(a, level, "input"), j!({ "convert": true, "pos": [96.0, 48.0] })));
+    let via = made["converter"]["uid"].as_str().expect("the converter is answered").to_string();
+    assert_eq!(g.doc()["nodes"][&via]["type"], "graphics:SignalIn", "{made}");
+    assert_eq!(g.doc()["nodes"][&via]["pos"], j!([96.0, 48.0]));
+    assert_eq!(order(&g, level), vec![via.clone()], "the converter feeds the input");
+    assert_eq!(order(&g, goofi_graph::Uid::from_hex(&via).unwrap()), vec![hex(a)], "and the source feeds the converter");
+    g.call("undo", j!({}));
+    assert!(g.doc()["nodes"].get(&via).is_none() && order(&g, level).is_empty(), "one undo takes the converter and both cables");
 }
 
 /// Where the document has a node.

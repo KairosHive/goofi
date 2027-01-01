@@ -18,6 +18,31 @@ describe('selection write is a no-op when the selection is unchanged', () => {
 	});
 });
 
+describe('a click that replaces the selection', () => {
+	beforeEach(() => {
+		selection().forgetAll();
+		if (selection().multiSelect) selection().toggleMultiSelect();
+	});
+
+	it('on a node takes the selected cables too, so Delete removes what is lit and no more', () => {
+		const sel = selection();
+		sel.setSelection('p', ['n1', 'n2'], ['n1>n2']);
+		sel.clickNode('p', 'n3', false);
+		expect([...sel.nodes('p')]).toEqual(['n3']);
+		expect(sel.edges('p').size).toBe(0);
+		sel.clickEdge('p', 'n1>n2', false);
+		sel.selectNodes('p', ['n1']);
+		expect(sel.edges('p').size).toBe(0);
+	});
+
+	it('with a modifier keeps the cables', () => {
+		const sel = selection();
+		sel.setSelection('p', ['n1'], ['n1>n2']);
+		sel.clickNode('p', 'n2', true);
+		expect([...sel.edges('p')]).toEqual(['n1>n2']);
+	});
+});
+
 /* Multi-select mode: while it is on, a tap on a node adds it. A phone has no shift, ctrl or meta, so
    without it a touch user can select exactly one node — and group / delete-many / copy-many are
    all multi-node commands.

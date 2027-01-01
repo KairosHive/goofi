@@ -3,16 +3,14 @@
 
 use goofi_core::{resolve_axis, stream, Axis, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::num_complex::Complex32;
 
+#[path = "_shared.rs"]
+mod shared;
+
+#[derive(Default)]
 struct Autocorrelation {
-    planner: FftPlanner<f32>,
-}
-
-impl Default for Autocorrelation {
-    fn default() -> Autocorrelation {
-        Autocorrelation { planner: FftPlanner::new() }
-    }
+    planner: shared::Planner,
 }
 
 impl Autocorrelation {
@@ -23,11 +21,11 @@ impl Autocorrelation {
         let n = (2 * t).next_power_of_two();
         let mut buf: Vec<Complex32> = lane.iter().map(|v| Complex32::new(*v, 0.0)).collect();
         buf.resize(n, Complex32::default());
-        self.planner.plan_fft_forward(n).process(&mut buf);
+        self.planner.0.plan_fft_forward(n).process(&mut buf);
         for c in &mut buf {
             *c = Complex32::new(c.norm_sqr(), 0.0);
         }
-        self.planner.plan_fft_inverse(n).process(&mut buf);
+        self.planner.0.plan_fft_inverse(n).process(&mut buf);
         buf[..lags].iter().map(|c| c.re as f64 / n as f64).collect()
     }
 }
@@ -90,18 +88,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Take the mean out first, so an offset does not read as resemblance."),
         ..ParamDecl::new("autocorrelation", "detrend", ParamSpec::Bool { default: true })
     },
-    ParamDecl {
-        doc: Some("Which axis to correlate along. -1 is time."),
-        ..ParamDecl::new("autocorrelation", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("autocorrelation", &[-1.0], "Which axis to correlate along. -1 is time."),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

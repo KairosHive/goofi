@@ -15,6 +15,7 @@ use goofi_core::node::{
 use indexmap::IndexMap;
 
 pub mod archive;
+pub mod cable;
 pub mod canvas;
 pub mod doc;
 
@@ -22,6 +23,7 @@ pub mod subpatch;
 pub mod layout;
 
 pub mod history;
+pub use cable::Link;
 pub use history::{Flip, History, Snapshot, Step};
 
 pub mod expr_rewrite;
@@ -231,20 +233,6 @@ impl NodeEntry {
             Kind::Leaf(l) => Some(l),
             Kind::Facade | Kind::Port(_) => None,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Link {
-    pub node_out: Uid,
-    pub slot_out: &'static str,
-    pub node_in: Uid,
-    pub slot_in: &'static str,
-}
-
-impl Link {
-    fn key(&self) -> String {
-        doc::link_key(self.node_out, self.slot_out, self.node_in, self.slot_in)
     }
 }
 
@@ -557,8 +545,8 @@ pub enum Origin {
 #[derive(Clone, Default)]
 struct Patch {
     nodes: IndexMap<Uid, Arc<NodeEntry>>,
-    /// Keyed by [`Link::key`], in connection order — which IS a multi input's wire order.
-    links: Arc<IndexMap<String, Link>>,
+    /// Every cable, in the one order that is each input's wire order.
+    links: Arc<cable::Cables>,
     /// The panel arrangement, held FLAT — the fifth doc root. Every mutation is an ordinary
     /// write, so the layout has exactly one projection, as nodes and links do.
     arrangement: Arc<layout::Layout>,
@@ -720,10 +708,6 @@ impl Graph {
     /// keeps the record as it was, and the write copies it once.
     fn entry_mut(&mut self, uid: Uid) -> Option<&mut NodeEntry> {
         self.patch.nodes.get_mut(&uid).map(Arc::make_mut)
-    }
-
-    fn links_mut(&mut self) -> &mut IndexMap<String, Link> {
-        Arc::make_mut(&mut self.patch.links)
     }
 
     fn machines_mut(&mut self) -> &mut IndexMap<String, machine::Machine> {
@@ -2169,25 +2153,6 @@ impl Graph {
         self.patch.nodes.keys().copied().filter(|u| self.scope_of(*u) == scope).collect()
     }
 
-
-    /// The leaf `(uid, slot)` a port exposes, walking nested ports; `None` if unwired.
-    fn resolve_stub(&self, port: Uid) -> Option<(Uid, &'static str)> {
-        let mut at = port;
-        // A hand-edited `.gfi` can persist a cyclic chain; walking it must stop, not recurse.
-        let mut seen: Vec<Uid> = Vec::new();
-        loop {
-            if seen.contains(&at) {
-                return None;
-            }
-            seen.push(at);
-            let (node, slot) = self.port_inner(at)?;
-            match self.stub(node).is_some() {
-                true => at = node,
-                false => return Some((node, slot)),
-            }
-        }
-    }
-
     /// The slots of anything a uid names on one side, as `(key, label, dtype)`: a leaf's
     /// declarations, a facade's ports keyed by uid and labelled by name, and a port's one `value`.
     pub fn slots(&self, uid: Uid, dir: subpatch::Dir) -> Vec<(String, String, goofi_core::SlotType)> {
@@ -2224,15 +2189,17 @@ impl Graph {
         self.leaf(uid).map(|e| goofi_core::node::qualify(e.engine, e.manifest.type_name))
     }
 
-    /// A facade address, folded one level onto the port it names. Everything else is itself. What
-    /// is BEHIND that port is a separate question ([`Graph::stream`]), asked at plan time.
+    /// A facade address, folded one level onto the port it names, by the port's uid or its name.
+    /// Everything else is itself. What is BEHIND that port is a separate question
+    /// ([`Graph::stream`]), asked at plan time.
     pub fn normalise(&self, uid: Uid, slot: &str) -> (Uid, String) {
-        match self.is_facade(uid) {
-            true => match Uid::from_hex(slot) {
-                Some(port) if self.stub(port).is_some() => (port, subpatch::BOUNDARY_SLOT.to_string()),
-                _ => (uid, slot.to_string()),
-            },
-            false => (uid, slot.to_string()),
+        let port = self.is_facade(uid).then(|| {
+            let named = Uid::from_hex(slot);
+            self.ports_of(uid).into_iter().find(|p| named == Some(*p) || self.name(*p) == Some(slot))
+        });
+        match port.flatten() {
+            Some(port) => (port, subpatch::BOUNDARY_SLOT.to_string()),
+            None => (uid, slot.to_string()),
         }
     }
 
@@ -2259,33 +2226,6 @@ impl Graph {
             };
             (at, slot) = (next, next_slot.to_string());
         }
-    }
-
-    /// The wire on a port's INSIDE — the member it feeds (an IN port) or drains (an OUT port).
-    fn port_inner(&self, port: Uid) -> Option<(Uid, &'static str)> {
-        match self.stub(port)?.1.dir {
-            Dir::In => self.patch.links.values().find(|l| l.node_out == port).map(|l| (l.node_in, l.slot_in)),
-            Dir::Out => self.stub_feed(port),
-        }
-    }
-
-    /// One hop back from a port to whatever feeds it: the wire arriving AT it, whichever side of
-    /// the wall that is.
-    fn stub_feed(&self, port: Uid) -> Option<(Uid, &'static str)> {
-        self.patch.links.values().find(|l| l.node_in == port).map(|l| (l.node_out, l.slot_out))
-    }
-
-    /// The scope an end of a wire FACES: a leaf its own, a port its scope on one side and the parent
-    /// on the other. Two ends may be linked exactly when their faces agree.
-    fn face(&self, uid: Uid, producer: bool) -> Option<Option<Uid>> {
-        if let Some((scope, st)) = self.stub(uid) {
-            let inward = st.dir == Dir::In;
-            return Some(match inward == producer {
-                true => Some(scope),
-                false => self.scope_of(scope),
-            });
-        }
-        self.patch.nodes.contains_key(&uid).then(|| self.scope_of(uid))
     }
 
     /// One end of a wire: `Out` for the producer end, `In` for the consumer end. A port wears the
@@ -2323,206 +2263,6 @@ impl Graph {
         std::iter::successors(Some(uid), |u| self.scope_of(*u))
     }
 
-    /// The stub on nested scope `scope` whose chain-to-leaf resolution is exactly `(leaf, slot)`
-    /// in direction `dir` — the interior endpoint of a link crossing into a nested member.
-    fn stub_exposing(&self, scope: Uid, leaf: Uid, slot: &str, dir: subpatch::Dir) -> Option<Uid> {
-        self.ports_of(scope)
-            .into_iter()
-            .filter(|id| self.stub(*id).is_some_and(|(_, p)| p.dir == dir))
-            .find(|id| self.resolve_stub(*id).is_some_and(|(u, sl)| u == leaf && sl == slot))
-    }
-
-    /// The inner-slot key a group boundary stub should reference for a crossing link: the real slot,
-    /// a nested scope's existing stub, or a freshly MINTED chain of ports.
-    fn expose_in_nested_member(
-        &mut self,
-        member: Uid,
-        leaf: Uid,
-        slot: &str,
-        dir: subpatch::Dir,
-    ) -> String {
-        if member == leaf {
-            return slot.to_string();
-        }
-        // The thing crossing is ALREADY a port of this member — one leaf slot sits behind exactly
-        // one chain of ports, so the outer port names this one rather than minting a rival.
-        if self.stub(leaf).is_some_and(|(s, _)| s == member) {
-            return leaf.to_hex();
-        }
-        if let Some(id) = self.stub_exposing(member, leaf, slot, dir) {
-            return id.to_hex();
-        }
-        // No port exposes the leaf — mint one. Its inner is the leaf directly when the leaf is a
-        // direct member, else the (recursively ensured) port on the intermediate nested scope.
-        let child = self.member_in(Some(member), leaf).unwrap_or(leaf);
-        let inner = if child == leaf {
-            (leaf, slot.to_string())
-        } else {
-            let child_stub = self.expose_in_nested_member(child, leaf, slot, dir);
-            (child, child_stub)
-        };
-        let at = self.pos(member).unwrap_or([0.0, 0.0]);
-        let Ok(id) = self.mint_port(member, dir, leaf, slot, at) else {
-            return slot.to_string();
-        };
-        let (node, slot) = inner;
-        let _ = match dir {
-            Dir::In => self.add_link(id, subpatch::BOUNDARY_SLOT, node, &slot),
-            Dir::Out => self.add_link(node, &slot, id, subpatch::BOUNDARY_SLOT),
-        };
-        id.to_hex()
-    }
-
-    /// Mint a port of `scope` for `end.slot`, placed beside `at` on the side `dir` faces.
-    fn mint_port(&mut self, scope: Uid, dir: Dir, end: Uid, slot: &str, at: [f64; 2]) -> Result<Uid, String> {
-        let dtype = self.slot_face(end, slot, dir).map_or(goofi_core::SlotType::Array, |f| f.kind);
-        let id = self.create_node(subpatch::boundary_type_name(dir, dtype), None, "", None, Some(scope))?;
-        let dx = if dir == Dir::Out { 220.0 } else { -40.0 };
-        let _ = self.set_node_pos(id, [at[0] + dx, at[1]]);
-        Ok(id)
-    }
-
-    /// The single common parent scope of `members`, or an error if the set is empty or spans several
-    /// scopes.
-    fn common_parent(&self, members: &[Uid]) -> Result<Option<Uid>, String> {
-        if members.is_empty() {
-            return Err("group: empty selection".into());
-        }
-        let mut parent: Option<Option<Uid>> = None;
-        for &m in members {
-            if !self.patch.nodes.contains_key(&m) {
-                return Err(format!("group: no such member {m}"));
-            }
-            let s = self.scope_of(m);
-            match parent {
-                None => parent = Some(s),
-                Some(prev) if prev != s => return Err("group: members span multiple scopes".into()),
-                _ => {}
-            }
-        }
-        Ok(parent.unwrap())
-    }
-
-    /// Group `members` into a new scope at `pos`: the facade, a port for every wire that crosses
-    /// its boundary, and the members moved inside. Answers the scope's uid.
-    pub fn group_nodes(&mut self, members: &[Uid], pos: [f64; 2]) -> Result<Uid, String> {
-        // 1. Validate BEFORE any mutation: each exists, and all share one parent scope.
-        let parent = self.common_parent(members)?;
-        let member_set: std::collections::HashSet<Uid> = members.iter().copied().collect();
-        let scope_uid = self.mint();
-        // Registered BEFORE its ports are minted, so each port's fresh name sees the ones before it
-        // and `nd()` can tell two ports apart.
-        let disp = goofi_core::fresh_name("subpatch", 0, |name| self.name_taken(name, None));
-        self.patch.nodes.insert(scope_uid, Arc::new(NodeEntry::new(Kind::Facade, disp, pos)));
-        self.set_member_scope(scope_uid, parent);
-
-        // 2. A link with exactly one end inside (transitively) is SPLIT at a port minted for the
-        //    slot it crosses; several cables leaving one slot share one port.
-        let mut ports: std::collections::HashMap<(Uid, &'static str, bool), Uid> =
-            std::collections::HashMap::new();
-        let mut wires: Vec<(Uid, String, Uid, String)> = Vec::new();
-        let mut cut: Vec<Link> = Vec::new();
-        let (mut in_n, mut out_n) = (0usize, 0usize);
-        // Snapshot the links: `expose_in_nested_member` may MINT an intermediate stub and needs
-        // `&mut self`, so the classification cannot hold a borrow on `self.patch.links`.
-        let links = self.links_view();
-        for l in &links {
-            let out_m = self.ancestors(l.node_out).find(|u| member_set.contains(u));
-            let in_m = self.ancestors(l.node_in).find(|u| member_set.contains(u));
-            let (member, at_slot, outward) = match (out_m, in_m) {
-                (Some(om), None) => (om, l.slot_out, true),
-                (None, Some(im)) => (im, l.slot_in, false),
-                _ => continue,
-            };
-            let end = if outward { l.node_out } else { l.node_in };
-            let key = (end, at_slot, outward);
-            let port = match ports.get(&key) {
-                Some(id) => *id,
-                None => {
-                    let (dir, n) = if outward { (Dir::Out, &mut out_n) } else { (Dir::In, &mut in_n) };
-                    let inner_slot = self.expose_in_nested_member(member, end, at_slot, dir);
-                    let id = self.mint_port(scope_uid, dir, end, at_slot, [pos[0], pos[1] + 40.0 * *n as f64])?;
-                    *n += 1;
-                    let b = subpatch::BOUNDARY_SLOT.to_string();
-                    wires.push(if outward { (member, inner_slot, id, b) } else { (id, b, member, inner_slot) });
-                    ports.insert(key, id);
-                    id
-                }
-            };
-            cut.push(*l);
-            wires.push(match outward {
-                true => (
-                    port,
-                    subpatch::BOUNDARY_SLOT.to_string(),
-                    l.node_in,
-                    l.slot_in.to_string(),
-                ),
-                false => (
-                    l.node_out,
-                    l.slot_out.to_string(),
-                    port,
-                    subpatch::BOUNDARY_SLOT.to_string(),
-                ),
-            });
-        }
-        // The whole cable goes, so the two halves replace it rather than racing its single-input
-        // eviction — a port wired to a member's input would otherwise evict the very cable it carries.
-        self.links_mut().retain(|_, l| !cut.contains(l));
-
-        // 3. Re-tag membership. Members stay live; only `scope_of` changes.
-        for &m in members {
-            self.set_member_scope(m, Some(scope_uid));
-        }
-        self.set_member_scope(scope_uid, parent);
-        // 4. …and only NOW wire the minted ports: a cable's two ends must face the same scope, and
-        //    until the re-tag above there was no scope for them to face.
-        for (a, so, b, si) in wires {
-            self.add_link(a, &so, b, &si)?;
-        }
-        Ok(scope_uid)
-    }
-
-    /// Dissolve a scope, joining the cables it cut — each pair of halves that met at a port is
-    /// one link again. Uid-stable.
-    pub fn expand_instance(&mut self, scope: Uid) -> Result<(), String> {
-        if !self.is_facade(scope) {
-            return Err(format!("expand_instance: no such scope {scope}"));
-        }
-        let restored = self.scope_members(Some(scope));
-        let parent = self.scope_of(scope); // the grandparent scope members fall back to
-
-        // Every port is about to go, and each carried half a cable on either side of it. Capture the
-        // JOIN of those halves — the wall is what the two halves existed for, and the wall is going.
-        let ports: Vec<Uid> = self.ports_of(scope);
-        let mut splices: Vec<(Uid, &'static str, Uid, &'static str)> = Vec::new();
-        for &port in &ports {
-            let Some(feed) = self.stub_feed(port) else { continue };
-            for l in self.patch.links.values().filter(|l| l.node_out == port) {
-                splices.push((feed.0, feed.1, l.node_in, l.slot_in));
-            }
-        }
-        self.links_mut().retain(|_, l| !ports.contains(&l.node_in) && !ports.contains(&l.node_out));
-
-        for &m in &restored {
-            self.set_member_scope(m, parent);
-        }
-        for p in &ports {
-            self.patch.nodes.shift_remove(p);
-        }
-        self.patch.nodes.shift_remove(&scope);
-        // …and only now, with the members up one level and the wall gone, do the two halves of each
-        // cable become one link that both ends can face.
-        for (a, so, b, si) in splices {
-            let _ = self.add_link(a, so, b, si);
-        }
-        Ok(())
-    }
-
-    /// All links as resolved views (snapshot projection).
-    pub fn links_view(&self) -> Vec<Link> {
-        self.patch.links.values().copied().collect()
-    }
-
     /// Drop one derived binding and release its compiled handle.
     fn release_binding(&mut self, uid: Uid, key: &ParamKey) {
         let Some(b) = self.runtime.bindings.get_mut(&uid).and_then(|m| m.remove(key)) else { return };
@@ -2550,7 +2290,7 @@ impl Graph {
         if !self.exists(uid) {
             return false;
         }
-        let bridges = if self.is_leaf(uid) { self.bridges_around(uid) } else { Vec::new() };
+        let bridges = if self.is_leaf(uid) { self.bridges_around(uid) } else { HashMap::new() };
         // A leaf is its own subtree; a facade's is every member to any depth; a port's wires go
         // with it, both halves, and every `nd()` naming it goes unresolvable here.
         let gone: HashSet<Uid> = self.subtree_of(&[uid]).into_iter().collect();
@@ -2560,38 +2300,11 @@ impl Graph {
         }
         // The links touching a removed node go with it: the settle re-plans every consumer slot one
         // of them fed, and its own thread is halted with its services.
-        if self.patch.links.values().any(|l| gone.contains(&l.node_out) || gone.contains(&l.node_in)) {
-            self.links_mut().retain(|_, l| !gone.contains(&l.node_out) && !gone.contains(&l.node_in));
-        }
-        for (node_out, slot_out, node_in, slot_in) in bridges {
-            let _ = self.add_link(node_out, slot_out, node_in, slot_in);
-        }
+        self.drop_cables(&gone, &bridges);
         if !unbind.is_empty() {
             self.arrangement_mut().set_contents(&unbind);
         }
         true
-    }
-
-    /// The wires a leaf about to go leaves behind: each consumer of one of its outputs is fed by
-    /// the first wired input of the leaf, in declaration order, whose source feeds the consumer's
-    /// slot.
-    fn bridges_around(&self, uid: Uid) -> Vec<(Uid, &'static str, Uid, &'static str)> {
-        let links = self.links_view();
-        let sources: Vec<(Uid, &'static str, goofi_core::SlotType)> = self
-            .slots(uid, Dir::In)
-            .iter()
-            .filter_map(|(name, _, _)| links.iter().find(|l| l.node_in == uid && l.slot_in == name.as_str()))
-            .filter_map(|l| self.slot_face(l.node_out, l.slot_out, Dir::Out).map(|f| (l.node_out, l.slot_out, f.kind)))
-            .collect();
-        links
-            .iter()
-            .filter(|l| l.node_out == uid && l.node_in != uid)
-            .filter_map(|l| {
-                let into = self.slot_face(l.node_in, l.slot_in, Dir::In)?.kind;
-                let &(node_out, slot_out, _) = sources.iter().find(|(src, _, kind)| *src != l.node_in && kind.feeds(into))?;
-                Some((node_out, slot_out, l.node_in, l.slot_in))
-            })
-            .collect()
     }
 
     /// Respawn a node's instance IN PLACE. Everything that identifies it in the patch survives, so
@@ -2648,19 +2361,7 @@ impl Graph {
         }
         // A wire onto a slot the reshape retired can never propagate and cannot be repaired — the
         // slot is gone from the palette. Keeping it draws a cable the runtime ignores.
-        let orphaned: Vec<(Uid, &'static str, Uid, &'static str)> = self
-            .patch
-            .links
-            .values()
-            .filter(|l| {
-                (l.node_in == uid && self.slot_face(uid, l.slot_in, Dir::In).is_none())
-                    || (l.node_out == uid && self.slot_face(uid, l.slot_out, Dir::Out).is_none())
-            })
-            .map(|l| (l.node_out, l.slot_out, l.node_in, l.slot_in))
-            .collect();
-        for (out, so, into, si) in orphaned {
-            let _ = self.remove_link(out, so, into, si);
-        }
+        self.prune_cables(uid);
         Ok(())
     }
 
@@ -3061,90 +2762,6 @@ impl Graph {
         }
     }
 
-    /// Does this exact (resolved) wire already exist? What makes a `link add` of it the no-op.
-    pub fn has_link(&self, node_out: Uid, slot_out: &str, node_in: Uid, slot_in: &str) -> bool {
-        let (Some(out), Some(inp)) = (self.slot_face(node_out, slot_out, Dir::Out), self.slot_face(node_in, slot_in, Dir::In))
-        else {
-            return false;
-        };
-        let (slot_out, slot_in) = (out.name, inp.name);
-        self.patch.links.contains_key(&Link { node_out, slot_out, node_in, slot_in }.key())
-    }
-
-    pub fn add_link(
-        &mut self,
-        node_out: Uid,
-        slot_out: &str,
-        node_in: Uid,
-        slot_in: &str,
-    ) -> Result<(), String> {
-        // A facade address IS its port, folded here so no stored link ever names a scope — one
-        // normalisation, at the one door every link authoring path goes through.
-        let (node_out, so) = self.normalise(node_out, slot_out);
-        let (node_in, si) = self.normalise(node_in, slot_in);
-        let (slot_out, slot_in) = (so.as_str(), si.as_str());
-        // Each slot's face carries both the `&'static` name a link is keyed by and the dtype the check below needs.
-        let out = self
-            .slot_face(node_out, slot_out, Dir::Out)
-            .ok_or_else(|| format!("no output slot `{slot_out}` on {node_out}"))?;
-        let inp = self
-            .slot_face(node_in, slot_in, Dir::In)
-            .ok_or_else(|| format!("no input slot `{slot_in}` on {node_in}"))?;
-        let (slot_out, slot_in) = (out.name, inp.name);
-        // Both ends must face the same scope, or the cable crosses a wall without a port to carry
-        // it — which is also what refuses an IN port wired from inside, its consumer side being out.
-        if self.face(node_out, true) != self.face(node_in, false) {
-            let label = |uid: Uid| self.name(uid).unwrap_or("?").to_string();
-            return Err(format!(
-                "cannot link {} to {}: they are not in the same sub-patch — wire it to a boundary port",
-                label(node_out),
-                label(node_in),
-            ));
-        }
-        if !out.kind.feeds(inp.kind) {
-            let label = |uid: Uid, slot: &str| {
-                format!("{}.{slot}", self.name(uid).unwrap_or("?"))
-            };
-            return Err(format!(
-                "cannot link {} ({}) to {} ({}): the slots carry different data types",
-                label(node_out, slot_out),
-                out.kind.name(),
-                label(node_in, slot_in),
-                inp.kind.name(),
-            ));
-        }
-
-        let new = Link {
-            node_out,
-            slot_out,
-            node_in,
-            slot_in,
-        };
-        if self.patch.links.contains_key(&new.key()) {
-            return Ok(()); // idempotent
-        }
-        // A multi slot keeps its wires in connection order, which IS `links`' own order; a single
-        // input takes one, so a second wire EVICTS the first. The node hears one declarative set.
-        if !inp.multi {
-            self.links_mut().retain(|_, l| !(l.node_in == node_in && l.slot_in == slot_in));
-        }
-        self.links_mut().insert(new.key(), new);
-        Ok(())
-    }
-
-    pub fn remove_link(
-        &mut self,
-        node_out: Uid,
-        slot_out: &str,
-        node_in: Uid,
-        slot_in: &str,
-    ) -> Result<(), String> {
-        if self.links_mut().shift_remove(&doc::link_key(node_out, slot_out, node_in, slot_in)).is_none() {
-            return Err("no such link".into());
-        }
-        Ok(())
-    }
-
     /// The resolver input every service name is scoped by. The graph MINTS it and carries it;
     /// deriving a name from it is `goofi-transport`'s, which the graph never links.
     pub fn instance(&self) -> &str {
@@ -3529,7 +3146,7 @@ impl Graph {
         // releases its bindings.
         // The generations stay, keeping whatever is born at those uids next clear of what died.
         self.patch.nodes.clear();
-        self.links_mut().clear();
+        self.cables_mut().clear();
         self.runtime.restarts.clear();
         self.runtime.rewatched.clear();
         // An un-echoed refresh names a node the patch no longer holds — and a load restores uids,
@@ -3775,8 +3392,9 @@ impl Graph {
     }
 
     /// The one gate a load and a paste pass. Every leaf's type resolves or the document is refused;
-    /// what cannot land is dropped and said.
-    pub fn admit(&self, mut doc: doc::PatchDoc) -> Result<(doc::PatchDoc, Vec<String>), String> {
+    /// what cannot land is dropped and said. `into` is the sub-patch a paste is aimed at: a boundary
+    /// port that names no sub-patch of the document lands as a port of it, and goes without one.
+    pub fn admit(&self, mut doc: doc::PatchDoc, into: Option<Uid>) -> Result<(doc::PatchDoc, Vec<String>), String> {
         let mut warnings = Vec::new();
         for (key, rec) in doc.nodes.iter_mut() {
             // A facade and a boundary port are the model's own types, not the palette's: they have
@@ -3789,7 +3407,8 @@ impl Graph {
             let declared = self.default_params_of(&rec.type_id)?;
             rec.params.retain(|group, names| {
                 names.retain(|name, _| {
-                    let kept = declared.get(group).is_some_and(|g| g.contains_key(name));
+                    // `name[i]` is one element of a vector param, which carries a source of its own.
+                    let kept = goofi_core::node::param_dim(&declared, group, name).is_some();
                     if !kept {
                         warnings.push(format!("{key}: `{group}/{name}` is not a param of {}, dropped", rec.type_id));
                     }
@@ -3809,6 +3428,17 @@ impl Graph {
         for key in rootless {
             warnings.push(format!("{key}: its scope is no sub-patch under the root, dropped"));
             doc.nodes[&key].scope = None;
+        }
+        let stray: Vec<String> = doc
+            .nodes
+            .iter()
+            .filter(|(_, rec)| into.is_none() && subpatch::boundary_type(&rec.type_id).is_some())
+            .filter(|(_, rec)| rec.scope.as_ref().is_none_or(|s| !doc.nodes.contains_key(s)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stray {
+            warnings.push(format!("{key}: a boundary port with no sub-patch to be a port of, dropped"));
+            doc.nodes.shift_remove(&key);
         }
         let nodes = &doc.nodes;
         doc.links.retain(|_, l| {
@@ -3980,7 +3610,7 @@ impl Graph {
     /// Replace the graph from a `.gfi` manifest, born into `workspace`. A rejected document leaves
     /// the graph as it was; what was dropped on the way in is answered as warnings.
     pub fn load_doc(&mut self, archive: doc::Archive, workspace: &std::path::Path) -> Result<Vec<String>, String> {
-        let (mut doc, mut warnings) = self.admit(archive.patch)?;
+        let (mut doc, mut warnings) = self.admit(archive.patch, None)?;
         let mut types = HashMap::new();
         drop_held(&mut doc, |_, record| *types.entry(record.type_id.clone()).or_insert_with(|| self.owner_of(&record.type_id).map(|(_, m)| m)));
 
@@ -4053,12 +3683,8 @@ impl Graph {
         let mut order: Vec<(&String, &doc::NodeRecord)> = doc.nodes.iter().collect();
         order.sort_by_key(|(_, rec)| kind_order(&rec.type_id));
         for (old, rec) in order {
-            // A port with no scope is not one.
-            let port = subpatch::boundary_type(&rec.type_id).is_some();
-            let scope = parent_of(rec).filter(|s| port && self.is_facade(*s));
-            if port && scope.is_none() {
-                continue;
-            }
+            // A port is born in its scope; every other record takes its membership below.
+            let scope = parent_of(rec).filter(|_| subpatch::boundary_type(&rec.type_id).is_some());
             let params = (!structural(&rec.type_id)).then(|| self.record_params(rec)).transpose()?;
             let uid = self.create_node(&rec.type_id, Some(idmap[old]), &rec.name, params, scope)?;
             self.restore_extras(uid, rec.pos, &sources_of(rec), rec.viewers.clone(), rec.baseline.clone(), rec.record.clone());

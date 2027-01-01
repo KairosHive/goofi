@@ -8,6 +8,9 @@ use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, Outpu
     SlotDecl, Tag,
 };
 
+#[path = "_shared.rs"]
+mod shared;
+
 const G: &str = "smoothing";
 const SAMPLE: Show = Show { param: "mode", any_of: &["sample"] };
 const BUFFER: Show = Show { param: "mode", any_of: &["buffer"] };
@@ -238,12 +241,7 @@ static PARAMS: &[ParamDecl] = &[
         section: 1,
         ..ParamDecl::new(G, "method", ParamSpec::Str { default: "exponential", options: &["exponential", "attack/decay", "simple", "convolution"], refresh: false, })
     },
-    ParamDecl {
-        doc: Some("Which axis to smooth along. -1 is time."),
-        section: 1,
-        show: &[BUFFER],
-        ..ParamDecl::new(G, "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    ParamDecl { section: 1, show: &[BUFFER], ..shared::axis(G, &[-1.0], "Which axis to smooth along. -1 is time.") },
     ParamDecl {
         doc: Some(
             "How far each new value pulls the average towards itself: 1 follows the input exactly, \
@@ -311,13 +309,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new(G, "reset", ParamSpec::Pulse)
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

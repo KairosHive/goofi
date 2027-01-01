@@ -16,13 +16,11 @@ where it stands. `hold` acts on the incoming frames instead, smoothing a live pi
 
 `by` picks what the layer is cut by. The families work in two different ways.
 
-segmentation. A model decides what a thing IS and cuts it out. With `prompt`, a few words typed
-here are cut out by SAM 2 (Grounding DINO finds a box for each thing named, SAM 2.1 cuts it) or by
-CLIPSeg (a soft map that also knows surfaces such as wet or rough). With `region`, the cut comes
-down the `region` wire, from PromptMask or goofi's Segment (a person). Either way the node reads no
-statistic of the picture. It takes the cut-out as the layer and only reshapes its edge (softness,
-follow, noise, grow), or keeps the edge as it came with `keep_edge`. `coverage` plays no part, since
-the model already said where the thing is.
+segmentation. A model decides what a thing IS and cuts it out, and the cut comes down the `region`
+wire: from PromptMask (a few words, cut out by SAM 2 or CLIPSeg) or from goofi's Segment (a person).
+The node reads no statistic of the picture. It takes the cut-out as the layer and only reshapes its
+edge (softness, follow, noise, grow), or keeps the edge as it came with `keep_edge`. `coverage`
+plays no part, since the model already said where the thing is.
 
 The other four families rank a map of numbers and keep the share `coverage` asks for, the highest
 values first. They know nothing about what is in the picture, only how its values spread.
@@ -39,22 +37,12 @@ read as its first picture. Maps and masks arrive as [h, w], or as a picture whos
 read, at any size.
 
 It runs inside goofi's own Python on numpy, scipy and PIL, with no process or memory of its own.
-A prompt goes to one shared worker process that holds the models for every AdaptiveMask in goofi.
-The first prompt starts it and it loads the model by itself (about 5 GB, once, however many masks
-prompt). It leaves when goofi closes, or after ten minutes without a prompt. Every pixel knob is
-set in a 384 px frame and scales with the frame it runs in, so a working size of 256 and one of
-1024 cut the same mask.
+Every pixel knob is set in a 384 px frame and scales with the frame it runs in, so a working size
+of 256 and one of 1024 cut the same mask.
 """
 
 import hashlib
 import math
-import os
-import pathlib
-import pickle
-import struct
-import subprocess
-import sys
-import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -69,16 +57,13 @@ REF = 384
 LUM = np.array([0.299, 0.587, 0.114], np.float32)
 GOLD = np.array([0.79, 0.64, 0.33], np.float32)
 # What a layer is cut by, family by family, and the source each menu entry reads.
-FAMILIES = {"segmentation": {"prompt": "prompt", "region": "region"},
+FAMILIES = {"segmentation": {"region": "region"},
             "picture": {"light": "light", "shadow": "shadow", "edges": "edges", "flat": "flat",
                         "saturation": "saturation", "colour": "colour"},
             "field": {"field": "field"},
             "texture": {"light": "texture light", "dark": "texture dark"},
             "shape": {"gradient": "gradient", "spot": "spot", "growth": "growth"}}
-MENUS = ("segmentation", "picture", "texture", "shape")  # the families with more than one entry have a menu
-READERS = ["sam 2", "clipseg"]
-PROMPTED = [("by", ["segmentation"]), ("segmentation", ["prompt"])]
-SOURCES = [src for entries in FAMILIES.values() for src in entries.values()]
+MENUS = ("picture", "texture", "shape")  # the families with more than one entry have a menu
 RANKED = [f for f in FAMILIES if f != "segmentation"]
 COMBINE = ["and", "or", "but not"]
 FADES = ["off", "across", "from a spot", "from the edges", "along the field"]
@@ -93,8 +78,8 @@ GLIDES = {"mask": ("coverage", "colour_at", "spot_at", "angle", "grow"),
           "fade": ("side", "spot", "reach", "length")}
 TURNS = {("mask", "angle"), ("fade", "side")}
 # Settings that crossfade under `transition`: a choice has no values in between.
-SWITCHES = {"mask": ("by", "segmentation", "prompt", "model", "picture", "texture", "shape", "keep_edge", "invert",
-                     "combine"), "edges": ("seed",), "fade": ("fade", "reverse"), "frame": ("work",)}
+SWITCHES = {"mask": ("by", "picture", "texture", "shape", "keep_edge", "invert", "combine"), "edges": ("seed",),
+            "fade": ("fade", "reverse"), "frame": ("work",)}
 
 
 def source_of(q):
@@ -106,15 +91,6 @@ def source_of(q):
     if entry not in entries:
         raise ValueError(f"mask/{q.by} must be one of {', '.join(entries)}")
     return entries[entry]
-
-
-def as_params(source):
-    """The mask params that pick `source` (one of SOURCES), as {name: value}."""
-    for family, entries in FAMILIES.items():
-        for entry, src in entries.items():
-            if src == source:
-                return {"by": family, **({family: entry} if family in MENUS else {})}
-    raise ValueError(f"no source {source!r}")
 
 
 def together(*calls):
@@ -254,124 +230,6 @@ class Unwired(ValueError):
     """A source or a fade reads an input that has no wire. The layer then selects nothing."""
 
 
-def goofi_home():
-    return pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi"
-
-
-def worker_script():
-    """`prompt_mask.py` beside this file. goofi compiles a node it runs in-process from its source,
-    with no folder in `__file__`, so the bundle is looked for where goofi writes it out: the newest
-    `shipped/*/texture/` of this runtime, beside `python/`."""
-    here = pathlib.Path(globals().get("__file__") or "")
-    if here.is_absolute() and (here.parent / "prompt_mask.py").is_file():
-        return here.parent / "prompt_mask.py"
-    versions = [pathlib.Path(sys.prefix).parent.parent, pathlib.Path(sys.base_prefix).parent.parent]
-    found = [f for v in versions for f in v.glob("shipped/*/texture/prompt_mask.py")]
-    found = [f for f in found if f.is_file()]
-    if not found:
-        raise ValueError("A prompt needs prompt_mask.py from goofi's texture bundle, and it is not where goofi "
-                         "writes its bundles out")
-    return max(found, key=lambda f: f.stat().st_mtime)
-
-
-def runtime_python():
-    """goofi's GIL Python, the one that has torch, beside the free-threaded one this node runs in."""
-    exe = pathlib.Path("Scripts", "python.exe") if os.name == "nt" else pathlib.Path("bin", "python")
-    roots = [pathlib.Path(sys.prefix).parent, pathlib.Path(sys.base_prefix).parent,
-             pathlib.Path(sys.executable).resolve().parent.parent.parent]
-    found = sorted(pathlib.Path(os.environ.get("LOCALAPPDATA", "")).glob("goofi/*/python")) if os.name == "nt" else []
-    for root in roots + found[::-1]:
-        if (root / "gil" / exe).is_file():
-            return root / "gil" / exe
-    raise ValueError("A prompt needs goofi's GIL Python, which has torch, and it is not beside this one")
-
-
-class Worker:
-    """The one prompt worker of this goofi, shared by every AdaptiveMask: `prompt_mask.py --serve` in
-    goofi's GIL Python, holding SAM 2 with Grounding DINO and CLIPSeg. The first prompt starts it, the
-    model it needs loads by itself in the background, and until it is in the layer waits. It leaves
-    when goofi closes, or after ten minutes without a prompt, and the next prompt starts it again."""
-
-    def __init__(self):
-        self.proc = None
-        self.lock = threading.Lock()
-        self.warm = set()  # the models the running worker has loaded
-        self.job = None
-        self.failed = None
-
-    def alive(self):
-        return self.proc is not None and self.proc.poll() is None
-
-    def start(self):
-        if self.alive():
-            return
-        self.warm = set()
-        log_dir = goofi_home() / "plugin-data" / "texture"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, OPENBLAS_NUM_THREADS="1", PYTHONUNBUFFERED="1")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        with open(log_dir / "prompt-worker.log", "ab") as log:
-            self.proc = subprocess.Popen([str(runtime_python()), str(worker_script()), "--serve"],
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env,
-                                         creationflags=flags)
-
-    def ask(self, message):
-        with self.lock:
-            self.start()
-            data = pickle.dumps(message, protocol=5)
-            try:
-                self.proc.stdin.write(struct.pack("<Q", len(data)) + data)
-                self.proc.stdin.flush()
-                head = self.proc.stdout.read(8)
-                answer = pickle.loads(self.proc.stdout.read(struct.unpack("<Q", head)[0])) if len(head) == 8 else None
-            except OSError:
-                answer = None
-            if answer is None:
-                self.proc = None
-                raise ValueError("The prompt worker stopped. Its log is .goofi/plugin-data/texture/prompt-worker.log")
-        if not answer["ok"]:
-            raise ValueError(answer["error"])
-        return answer
-
-    def _load(self, model):
-        try:
-            self.ask({"op": "warm", "model": model})
-            self.warm.add(model)
-        except Exception as e:  # reported on the status, and asked again on the next frame
-            self.failed = f"{model} could not load: {e}"
-
-    def ready(self, model):
-        """True once the worker has `model` loaded. The first call starts it loading in the background."""
-        if not self.alive():
-            self.warm = set()
-        if model in self.warm:
-            return True
-        if self.failed:
-            failed, self.failed, self.job = self.failed, None, None
-            raise ValueError(failed)
-        if self.job is None or not self.job.is_alive():
-            self.job = threading.Thread(target=self._load, args=(model,), daemon=True, name="prompt-models")
-            self.job.start()
-        return False
-
-    def __call__(self, key, img, words, model, sure, at, every):
-        """The cut-out [h, w] in 0..1 with its edge at 0.5, and the detector's scores with sam 2."""
-        answer = self.ask({"op": "cut", "key": key, "img": np.ascontiguousarray(img, dtype=np.float32),
-                           "words": list(words), "model": model, "sure": sure, "at": at, "every": every})
-        return answer["cut"], answer["found"]
-
-
-def shared_worker():
-    """The one Worker of this goofi. Every AdaptiveMask loads this file afresh, so the worker is kept
-    where all of them find it."""
-    holder = sys.modules.setdefault("goofi_texture_prompt_worker", types.ModuleType("goofi_texture_prompt_worker"))
-    return holder.__dict__.setdefault("worker", Worker())
-
-
-def words_of(text):
-    return [w.strip() for w in str(text).split(",") if w.strip()]
-
-
 def picture(value, name):
     """Whatever came down the wire, as float RGB in 0..1 [h, w, 3]: a stack [n, h, w, c] gives its
     first picture."""
@@ -503,30 +361,10 @@ class AdaptiveMask(goofi.SignalNode):
         "mask": [
             {
                 "by": goofi.StringParam("picture", list(FAMILIES), doc="What the layer is cut by. segmentation takes "
-                                        "a model's cut-out of a thing, named in `prompt` or wired into `region`, and "
-                                        "only reshapes its edge. picture, field, texture and shape rank a map of numbers "
-                                        "and keep the share `coverage` asks for. A family whose wire is missing "
+                                        "a model's cut-out of a thing, wired into `region` from PromptMask or Segment, "
+                                        "and only reshapes its edge. picture, field, texture and shape rank a map of "
+                                        "numbers and keep the share `coverage` asks for. A family whose wire is missing "
                                         "selects nothing."),
-                "segmentation": goofi.StringParam("region", list(FAMILIES["segmentation"]), show=("by", ["segmentation"]),
-                                                  doc="prompt cuts out what the words in `prompt` name. region takes a "
-                                                  "cut-out wired in, from PromptMask or Segment."),
-                "prompt": goofi.StringParam("flower", show=PROMPTED, doc="What to cut out, in a few words. Commas "
-                                            "separate things taken together, as in `moss, lichen`."),
-                "model": goofi.StringParam("sam 2", READERS, show=PROMPTED, doc="Who reads the prompt. sam 2 cuts out "
-                                           "each thing named with a sharp edge (Grounding DINO and SAM 2.1, 0.9 GB, "
-                                           "fetched once). clipseg gives a soft map that also knows surfaces such as wet "
-                                           "or rough (0.6 GB). The first prompt starts one worker process that every "
-                                           "AdaptiveMask shares, about 5 GB once, and the model loads by itself."),
-                "confidence": goofi.NumParam(0.3, 0.0, 1.0, show=PROMPTED, doc="How sure the model must be that a thing "
-                                             "(with sam 2) or a place (with clipseg) is what the prompt names. Lower "
-                                             "takes more. The status shows sam 2's score for each thing found."),
-                "detect_at": goofi.NumParam(800, 384, 800, int=True, options=[384, 512, 800],
-                                            show=PROMPTED + [("model", ["sam 2"])], doc="Pixels on the short side "
-                                            "Grounding DINO reads the picture at. 800 is its own. 384 is faster and found "
-                                            "the same things in tests."),
-                "redetect": goofi.NumParam(0.5, 0.0, 5.0, show=PROMPTED + [("model", ["sam 2"])], doc="Seconds between "
-                                           "Grounding DINO's looks on a live picture. In between, SAM 2 cuts each new "
-                                           "frame from the last boxes. 0 looks on every frame."),
                 "picture": goofi.StringParam("light", list(FAMILIES["picture"]), show=("by", ["picture"]),
                                              doc="Which statistic of the picture's pixels. light and shadow rank "
                                              "luminance, edges local contrast, flat the calm areas, saturation "
@@ -602,9 +440,6 @@ class AdaptiveMask(goofi.SignalNode):
         self.result = None
         self.sent = 0.0
         self.travel = Transition()
-        self.prompts = shared_worker()
-        self.found = None
-        self.loading = False
 
     def process(self, image, texture=None, field=None, region=None, base=None):
         if image is None:
@@ -634,7 +469,6 @@ class AdaptiveMask(goofi.SignalNode):
         k = min(1.0, long / max(H, W))
         h, w = max(8, round(H * k)), max(8, round(W * k))
         img = resize(src, h, w, "bilinear")
-        self.loading = False
         m = self.cut(p, img, frames)
         if share < 1.0:
             old = self.travel.old
@@ -648,7 +482,7 @@ class AdaptiveMask(goofi.SignalNode):
         else:
             self.settled = True
         moving = self.travel.moving(time.monotonic(), seconds)
-        self.settled = self.settled and not moving and not self.loading  # a loading model is asked again
+        self.settled = self.settled and not moving
         self.last = m
         mask = np.ascontiguousarray(np.clip(resize(m, H, W, "bilinear"), 0.0, 1.0))
         grey = (lum(src) * 0.55)[..., None]
@@ -660,10 +494,6 @@ class AdaptiveMask(goofi.SignalNode):
         wait = f" | waiting: {self.waiting}" if self.waiting else ""
         glide = " | in transition" if moving else ""
         what = f"{p.mask.by} / {source_of(p.mask)}"
-        if source_of(p.mask) == "prompt":
-            what += f" ({', '.join(words_of(p.mask.prompt))}) by {p.mask.model}"
-            if self.found is not None:
-                what += f", {len(self.found)} found" + (f" (scores {', '.join(map(str, self.found))})" if self.found else "")
         self.result = {"mask": (mask, meta),
                        "preview": (preview, {"channels": {"dim2": ["r", "g", "b"]}}),
                        "status": f"{what} | {covered:.0%} covered{wait}{glide} | {w} x {h} | {ms:.0f} ms"}
@@ -705,24 +535,10 @@ class AdaptiveMask(goofi.SignalNode):
         """This node's own layer [h, w], before it meets the base."""
         h, w = img.shape[:2]
         keep = False
-        self.found = None
-        if kind in ("region", "prompt"):
-            if kind == "prompt":
-                words = words_of(p.mask.prompt)
-                if not words:
-                    raise Unwired("a few words in `prompt`")
-                if p.mask.model not in READERS:
-                    raise ValueError(f"mask/model must be one of {', '.join(READERS)}")
-                if not self.prompts.ready(p.mask.model):
-                    self.loading = True
-                    raise Unwired(f"{p.mask.model} loading by itself, about 20 to 60 s the first time")
-                r, self.found = self.prompts(fingerprint(frames["image"]), img, words, p.mask.model,
-                                             clamp(p.mask.confidence, 0.0, 1.0), int(p.mask.detect_at),
-                                             clamp(p.mask.redetect, 0.0, 60.0))
-            else:
-                if frames["region"] is None:
-                    raise Unwired("a mask wired into `region`")
-                r = np.clip(resize(plane(frames["region"], "region"), h, w, "bilinear"), 0.0, 1.0)
+        if kind == "region":
+            if frames["region"] is None:
+                raise Unwired("a mask wired into `region`")
+            r = np.clip(resize(plane(frames["region"], "region"), h, w, "bilinear"), 0.0, 1.0)
             keep = bool(p.mask.keep_edge) and noise <= 0
             if keep:
                 layer = r

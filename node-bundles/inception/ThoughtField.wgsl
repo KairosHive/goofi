@@ -1,299 +1,40 @@
 /* goofi
-{
-  "doc": "Six nested scales of local agreement and distant inhibition, drawn in ink.\nA visual metaphor for thought, not a brain model. Equal rules at geometrically spaced radii create competing domains. Activity advects through its own memory gradient; memory slowly follows. Finite resolution bounds the scale range.\nThe field and its colouring are one node here: the `structure` and `motion` groups shape what happens, and `tone`, `palette` and `texture` decide how it is drawn.",
-  "tags": [
-    "generator",
-    "simulation",
-    "image"
-  ],
-  "state": [
-    "field"
-  ],
+{ "doc": "Six nested scales of local agreement and distant inhibition, drawn in ink.\nA visual metaphor for thought, not a brain model. Equal rules at geometrically spaced radii create competing domains. Activity advects through its own memory gradient; memory slowly follows. Finite resolution bounds the scale range.\nThe field and its colouring are one node here: the `structure` and `motion` groups shape what happens, and `tone`, `palette` and `texture` decide how it is drawn.",
+  "tags": ["generator", "simulation", "image"],
+  "state": ["field"],
   "params": [
-    {
-      "group": "thought",
-      "name": "pace",
-      "kind": "num",
-      "default": 0.65,
-      "min": 0.0,
-      "max": 2.0
-    },
-    {
-      "group": "thought",
-      "name": "flow",
-      "kind": "num",
-      "default": 1.2,
-      "min": 0.0,
-      "max": 3.0
-    },
-    {
-      "group": "thought",
-      "name": "memory",
-      "kind": "num",
-      "default": 0.975,
-      "min": 0.8,
-      "max": 0.999
-    },
-    {
-      "group": "thought",
-      "name": "seed",
-      "kind": "num",
-      "default": 17.0,
-      "min": 0.0,
-      "max": 1000.0
-    },
-    {
-      "group": "structure",
-      "name": "size",
-      "kind": "num",
-      "default": 1.0,
-      "min": 1.0,
-      "max": 8.0,
-      "doc": "Base interaction radius in pixels; larger values grow broader structures."
-    },
-    {
-      "group": "structure",
-      "name": "scales",
-      "kind": "num", "int": true,
-      "default": 6,
-      "min": 1,
-      "max": 8,
-      "doc": "Number of nested interaction scales."
-    },
-    {
-      "group": "structure",
-      "name": "spacing",
-      "kind": "num",
-      "default": 2.0,
-      "min": 1.2,
-      "max": 3.0,
-      "doc": "Ratio between successive interaction radii."
-    },
-    {
-      "group": "structure",
-      "name": "inhibition",
-      "kind": "num",
-      "default": 2.0,
-      "min": 1.1,
-      "max": 4.0,
-      "doc": "Distance of inhibition relative to local reinforcement."
-    },
-    {
-      "group": "structure",
-      "name": "reinforcement",
-      "kind": "num",
-      "default": 0.022,
-      "min": 0.0,
-      "max": 0.08,
-      "doc": "Strength of local pattern amplification."
-    },
-    {
-      "group": "structure",
-      "name": "sensitivity",
-      "kind": "num",
-      "default": 0.025,
-      "min": 0.001,
-      "max": 0.15,
-      "doc": "Lower values amplify weaker differences."
-    },
-    {
-      "group": "structure",
-      "name": "persistence",
-      "kind": "num",
-      "default": 0.006,
-      "min": -0.03,
-      "max": 0.03,
-      "doc": "Positive values sustain departures from memory; negative values pull back."
-    },
-    {
-      "group": "structure",
-      "name": "balance",
-      "kind": "num",
-      "default": 0.0015,
-      "min": 0.0,
-      "max": 0.03,
-      "doc": "Restoring force toward the middle activity level."
-    },
-    {
-      "group": "motion",
-      "name": "curl",
-      "kind": "num",
-      "default": 18.0,
-      "min": 0.0,
-      "max": 60.0,
-      "doc": "Circulation driven by the memory gradient."
-    },
-    {
-      "group": "motion",
-      "name": "drift",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.0,
-      "max": 4.0,
-      "doc": "Strength of the broad background current."
-    },
-    {
-      "group": "motion",
-      "name": "driftSize",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.25,
-      "max": 4.0,
-      "doc": "Spatial size of background currents."
-    },
-    {
-      "group": "motion",
-      "name": "direction",
-      "kind": "num",
-      "default": 0.0,
-      "min": -180.0,
-      "max": 180.0,
-      "doc": "Rotate circulation into convergence or divergence, in degrees."
-    },
-    {
-      "group": "motion",
-      "name": "novelty",
-      "kind": "num",
-      "default": 0.0,
-      "min": 0.0,
-      "max": 0.02,
-      "doc": "Continuous small random perturbations; zero keeps evolution deterministic after seeding."
-    },
-    {
-      "group": "ink",
-      "name": "exposure",
-      "kind": "num",
-      "default": 1.2,
-      "min": 0.2,
-      "max": 3.0
-    },
-    {
-      "group": "ink",
-      "name": "contours",
-      "kind": "num",
-      "default": 0.32,
-      "min": 0.0,
-      "max": 1.0
-    },
-    {
-      "group": "tone",
-      "name": "contrast",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.2,
-      "max": 3.0,
-      "doc": "Contrast of the activity field before coloring."
-    },
-    {
-      "group": "tone",
-      "name": "midpoint",
-      "kind": "num",
-      "default": 0.5,
-      "min": 0.0,
-      "max": 1.0,
-      "doc": "Activity value centered in the palette."
-    },
-    {
-      "group": "tone",
-      "name": "gamma",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.3,
-      "max": 3.0,
-      "doc": "Display gamma; higher values lift dark tones."
-    },
-    {
-      "group": "palette",
-      "name": "hue",
-      "kind": "num",
-      "default": 0.0,
-      "min": -180.0,
-      "max": 180.0,
-      "doc": "Rotate all palette hues in degrees."
-    },
-    {
-      "group": "palette",
-      "name": "saturation",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "doc": "Zero gives monochrome; one is the original palette."
-    },
-    {
-      "group": "palette",
-      "name": "warmth",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "doc": "Amount of amber in changing edges."
-    },
-    {
-      "group": "palette",
-      "name": "highlights",
-      "kind": "num",
-      "default": 0.8,
-      "min": 0.0,
-      "max": 1.0,
-      "doc": "Pale jade highlights in active regions."
-    },
-    {
-      "group": "texture",
-      "name": "edgeGain",
-      "kind": "num",
-      "default": 0.7,
-      "min": 0.0,
-      "max": 2.0,
-      "doc": "Brightness of fine activity boundaries."
-    },
-    {
-      "group": "texture",
-      "name": "edgeWidth",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.5,
-      "max": 5.0,
-      "doc": "Sampling radius of edge illumination in pixels."
-    },
-    {
-      "group": "texture",
-      "name": "changeGain",
-      "kind": "num",
-      "default": 8.0,
-      "min": 0.0,
-      "max": 30.0,
-      "doc": "Sensitivity of warm color to differences from memory."
-    },
-    {
-      "group": "texture",
-      "name": "contourCount",
-      "kind": "num",
-      "default": 12.0,
-      "min": 1.0,
-      "max": 60.0,
-      "doc": "Number of contour bands across the activity range."
-    },
-    {
-      "group": "texture",
-      "name": "contourSharpness",
-      "kind": "num",
-      "default": 18.0,
-      "min": 1.0,
-      "max": 80.0,
-      "doc": "Higher values make thinner etched contours."
-    },
-    {
-      "group": "texture",
-      "name": "scaleGlow",
-      "kind": "num",
-      "default": 1.0,
-      "min": 0.0,
-      "max": 4.0,
-      "doc": "Warm glow where large-scale structure is changing."
-    }
-  ]
-}
+    {"group": "thought", "name": "pace", "kind": "num", "default": 0.65, "min": 0.0, "max": 2.0},
+    {"group": "thought", "name": "flow", "kind": "num", "default": 1.2, "min": 0.0, "max": 3.0},
+    {"group": "thought", "name": "memory", "kind": "num", "default": 0.975, "min": 0.8, "max": 0.999},
+    {"group": "thought", "name": "seed", "kind": "num", "default": 17.0, "min": 0.0, "max": 1000.0},
+    {"group": "structure", "name": "size", "kind": "num", "default": 1.0, "min": 1.0, "max": 8.0, "doc": "Base interaction radius in pixels; larger values grow broader structures."},
+    {"group": "structure", "name": "scales", "kind": "num", "int": true, "default": 6, "min": 1, "max": 8, "doc": "Number of nested interaction scales."},
+    {"group": "structure", "name": "spacing", "kind": "num", "default": 2.0, "min": 1.2, "max": 3.0, "doc": "Ratio between successive interaction radii."},
+    {"group": "structure", "name": "inhibition", "kind": "num", "default": 2.0, "min": 1.1, "max": 4.0, "doc": "Distance of inhibition relative to local reinforcement."},
+    {"group": "structure", "name": "reinforcement", "kind": "num", "default": 0.022, "min": 0.0, "max": 0.08, "doc": "Strength of local pattern amplification."},
+    {"group": "structure", "name": "sensitivity", "kind": "num", "default": 0.025, "min": 0.001, "max": 0.15, "doc": "Lower values amplify weaker differences."},
+    {"group": "structure", "name": "persistence", "kind": "num", "default": 0.006, "min": -0.03, "max": 0.03, "doc": "Positive values sustain departures from memory; negative values pull back."},
+    {"group": "structure", "name": "balance", "kind": "num", "default": 0.0015, "min": 0.0, "max": 0.03, "doc": "Restoring force toward the middle activity level."},
+    {"group": "motion", "name": "curl", "kind": "num", "default": 18.0, "min": 0.0, "max": 60.0, "doc": "Circulation driven by the memory gradient."},
+    {"group": "motion", "name": "drift", "kind": "num", "default": 1.0, "min": 0.0, "max": 4.0, "doc": "Strength of the broad background current."},
+    {"group": "motion", "name": "driftSize", "kind": "num", "default": 1.0, "min": 0.25, "max": 4.0, "doc": "Spatial size of background currents."},
+    {"group": "motion", "name": "direction", "kind": "num", "default": 0.0, "min": -180.0, "max": 180.0, "doc": "Rotate circulation into convergence or divergence, in degrees."},
+    {"group": "motion", "name": "novelty", "kind": "num", "default": 0.0, "min": 0.0, "max": 0.02, "doc": "Continuous small random perturbations; zero keeps evolution deterministic after seeding."},
+    {"group": "ink", "name": "exposure", "kind": "num", "default": 1.2, "min": 0.2, "max": 3.0},
+    {"group": "ink", "name": "contours", "kind": "num", "default": 0.32, "min": 0.0, "max": 1.0},
+    {"group": "tone", "name": "contrast", "kind": "num", "default": 1.0, "min": 0.2, "max": 3.0, "doc": "Contrast of the activity field before coloring."},
+    {"group": "tone", "name": "midpoint", "kind": "num", "default": 0.5, "min": 0.0, "max": 1.0, "doc": "Activity value centered in the palette."},
+    {"group": "tone", "name": "gamma", "kind": "num", "default": 1.0, "min": 0.3, "max": 3.0, "doc": "Display gamma; higher values lift dark tones."},
+    {"group": "palette", "name": "hue", "kind": "num", "default": 0.0, "min": -180.0, "max": 180.0, "doc": "Rotate all palette hues in degrees."},
+    {"group": "palette", "name": "saturation", "kind": "num", "default": 1.0, "min": 0.0, "max": 2.0, "doc": "Zero gives monochrome; one is the original palette."},
+    {"group": "palette", "name": "warmth", "kind": "num", "default": 1.0, "min": 0.0, "max": 2.0, "doc": "Amount of amber in changing edges."},
+    {"group": "palette", "name": "highlights", "kind": "num", "default": 0.8, "min": 0.0, "max": 1.0, "doc": "Pale jade highlights in active regions."},
+    {"group": "texture", "name": "edgeGain", "kind": "num", "default": 0.7, "min": 0.0, "max": 2.0, "doc": "Brightness of fine activity boundaries."},
+    {"group": "texture", "name": "edgeWidth", "kind": "num", "default": 1.0, "min": 0.5, "max": 5.0, "doc": "Sampling radius of edge illumination in pixels."},
+    {"group": "texture", "name": "changeGain", "kind": "num", "default": 8.0, "min": 0.0, "max": 30.0, "doc": "Sensitivity of warm color to differences from memory."},
+    {"group": "texture", "name": "contourCount", "kind": "num", "default": 12.0, "min": 1.0, "max": 60.0, "doc": "Number of contour bands across the activity range."},
+    {"group": "texture", "name": "contourSharpness", "kind": "num", "default": 18.0, "min": 1.0, "max": 80.0, "doc": "Higher values make thinner etched contours."},
+    {"group": "texture", "name": "scaleGlow", "kind": "num", "default": 1.0, "min": 0.0, "max": 4.0, "doc": "Warm glow where large-scale structure is changing."} ] }
 */
 fn hash(q: vec2f) -> f32 {
     var h = u32(i32(q.x)+65536) * 1597334673u ^ u32(i32(q.y)+65536) * 3812015801u;

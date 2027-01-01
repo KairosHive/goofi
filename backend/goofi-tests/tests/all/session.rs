@@ -367,3 +367,28 @@ fn unsaved_work_is_autosaved_beside_the_mount_and_a_crash_leaves_it_for_the_next
     drop(g);
     assert!(!nonce.exists(), "a clean shutdown releases the mount, autosave and all");
 }
+
+/// A vector param takes an expression for each element. Each one is a source of its own on the
+/// node's record, and a paste and a load carry it like the source of a whole param.
+#[test]
+fn an_element_expression_of_a_vector_param_rides_a_paste_and_a_load() {
+    let g = Goofi::new();
+    let fill = g.add("graphics:Constant");
+    g.call("node param edit", j!({ "node": hex(fill), "param": "constant/colour", "expression": "[t, 0.5, 0, 1]" }));
+    let held = g.doc()["nodes"][hex(fill)]["params"]["constant"].clone();
+    assert_eq!((&held["colour[0]"]["expression"], &held["colour[0]"]["mode"]), (&j!("t"), &j!("expression")),
+               "the first element reads the clock: {held}");
+    assert_eq!(held["colour[1]"]["expression"], "0.5", "{held}");
+
+    let pasted = g.call("nodes paste", j!({ "doc": g.call("nodes copy", j!({ "nodes": [hex(fill)] }))["doc"], "pos": [240.0, 0.0] }));
+    assert_eq!(pasted["warnings"], j!([]), "nothing is dropped: {pasted}");
+    let copy = pasted["rename"][hex(fill)].as_str().expect("the copy's uid").to_string();
+    assert_eq!(g.doc()["nodes"][&copy]["params"]["constant"], held, "the copy holds every element's expression");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("elements.gfi");
+    g.call("session save", j!({ "path": path.to_string_lossy() }));
+    let other = Goofi::new();
+    other.call("session load", j!({ "path": path.to_string_lossy() }));
+    assert_eq!(other.doc()["nodes"][hex(fill)]["params"]["constant"], held, "and so does the loaded patch");
+}

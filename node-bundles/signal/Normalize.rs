@@ -7,6 +7,9 @@ use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, Outpu
     SlotDecl, Tag,
 };
 
+#[path = "_shared.rs"]
+mod shared;
+
 const BUFFERED: &str = "sample (buffered)";
 const INSTANT: &str = "sample (instant)";
 const BUFFER: &str = "buffer";
@@ -192,13 +195,7 @@ static PARAMS: &[ParamDecl] = &[
     },
     ParamDecl { doc: Some("Forget the buffer and any frozen statistics."), ..ParamDecl::new("window", "reset", ParamSpec::Pulse) },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

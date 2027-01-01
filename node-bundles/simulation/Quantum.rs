@@ -5,18 +5,20 @@ use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 use goofi_sdk::signal::sim::{Rng, bytes, floats};
 
+#[path = "_model.rs"]
+mod model;
+
 /// The statevector, split into its real and imaginary halves so no complex type is needed.
 struct State {
     re: Vec<f64>,
     im: Vec<f64>,
-    qubits: usize,
 }
 
 impl State {
     fn ground(qubits: usize) -> State {
         let mut re = vec![0.0; 1 << qubits];
         re[0] = 1.0;
-        State { re, im: vec![0.0; 1 << qubits], qubits }
+        State { re, im: vec![0.0; 1 << qubits] }
     }
 
     /// Every index where qubit `q` is 0, paired with the index where it is 1.
@@ -177,10 +179,7 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Put a ring of controlled-nots between the layers. Without it every qubit stays its own, and `entropy` stays 0."),
         ..ParamDecl::new("quantum", "entangle", ParamSpec::Bool { default: true })
     },
-    ParamDecl {
-        doc: Some("Seeds the per-gate offsets, which is what makes one circuit differ from another."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the per-gate offsets, which is what makes one circuit differ from another."),
     ParamDecl { doc: Some("Draw the circuit again."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
 ];
 

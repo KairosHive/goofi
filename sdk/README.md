@@ -208,6 +208,19 @@ Put Python **node** dependencies in the bundle's existing requirements files und
 Backend `pyproject.toml` dependencies belong to its private service environment and do not install
 packages into node interpreters.
 
+A file whose name starts with `_` is not a node: the scan skips it. A Rust node file can take a
+`_*.rs` file of its own folder as a module, and this is how several nodes of one bundle share code:
+
+```rust
+#[path = "_shared.rs"]
+mod shared;
+```
+
+The build of a Rust node is keyed by its own file and by every `_*.rs` file of its folder. Thus a
+change to a shared file builds each Rust node of the folder again at the next library refresh. A
+node that is already on the canvas keeps its old build until it restarts. A `.gfi` carries a
+private-library node's own file only, not a shared file beside it.
+
 A number param is `goofi.NumParam(default, min, max, int=False, options=None)` in Python, a
 `ParamSpec::Num { default: &[…], min, max, int, options, face }` in Rust and `"kind": "num"` with
 `"int": true` where it rounds in a WGSL header. A `default` of several numbers makes it a VECTOR:

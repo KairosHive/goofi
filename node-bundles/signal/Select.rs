@@ -3,7 +3,10 @@
 //! fraction is a point between two entries, blended, so a swept `keep` glides along the axis.
 
 use goofi_core::{resolve_axis, Coord, Data, SlotType};
-use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+
+#[path = "_shared.rs"]
+mod shared;
 
 #[derive(Default)]
 struct Select;
@@ -249,10 +252,7 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("What to drop from what was kept, written the same way. Empty drops nothing."),
         ..ParamDecl::new("select", "drop", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
-    ParamDecl {
-        doc: Some("Which axis to cut, negative from the end. 0 is channels on a `[channels, time]` frame."),
-        ..ParamDecl::new("select", "axis", ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("select", &[0.0], "Which axis to cut, negative from the end. 0 is channels on a `[channels, time]` frame."),
     ParamDecl {
         doc: Some(
             "Read a position with a fraction, `2.37`, as a point between two entries and blend \
@@ -265,13 +265,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("select", "squeeze", ParamSpec::Bool { default: true })
     },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

@@ -193,3 +193,72 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		await resetPatch(page);
 	}
 });
+
+test('a multi input keeps every cable, shows its wire order, and a slot click wires nothing', async ({ page }) => {
+	await openApp(page);
+	try {
+		const names: Record<string, string> = {};
+		const born = async (name: string, type: string, pos: [number, number]): Promise<string> => {
+			const uid = await addReadyNode(page, type, pos);
+			names[uid] = name;
+			return uid;
+		};
+		/** The patch's links in the document's order, which is each input's wire order. */
+		const wires = (): Promise<string[]> =>
+			page
+				.evaluate(() => (window as any).goofi.query.graph().links as { node_out: string; slot_out: string; node_in: string; slot_in: string }[])
+				.then((ls) => ls.map((l) => `${names[l.node_out] ?? 'new'}.${l.slot_out}>${names[l.node_in] ?? 'new'}.${l.slot_in}`));
+		const menu = page.getByTestId('add-menu-search');
+
+		const a = await born('a', 'signal:Constant', [0, 0]);
+		const b = await born('b', 'signal:Constant', [0, 240]);
+		const sw = await born('sw', 'signal:Switch', [720, 0]);
+		const m = await born('m', 'signal:Math', [720, 360]);
+		await addLink(page, a, 'out', sw, 'input');
+		await addLink(page, b, 'out', sw, 'input');
+		await expect.poll(wires).toEqual(['a.out>sw.input', 'b.out>sw.input']);
+		await page.locator('.svelte-flow__pane').press('f');
+		await expect(page.locator('.svelte-flow__node').first()).toBeInViewport();
+
+		await test.step('each cable of a multi input carries its number in the wire order', async () => {
+			await expect(page.locator('.svelte-flow__edge-label')).toHaveText(['1', '2']);
+		});
+
+		await test.step('a click on an output and a later click on an input open the add menu and make no cable', async () => {
+			const out = await handle(page, a, 'out', 'source');
+			await page.mouse.click(out.x, out.y);
+			await expect(menu).toBeVisible();
+			await page.keyboard.press('Escape');
+			await expect(menu).toHaveCount(0);
+			const inp = await handle(page, m, 'input', 'target');
+			await page.mouse.click(inp.x, inp.y);
+			await expect(menu).toBeVisible();
+			await page.keyboard.press('Escape');
+			await expect(menu).toHaveCount(0);
+			expect(await wires(), 'no cable from the first slot to the second').toEqual(['a.out>sw.input', 'b.out>sw.input']);
+		});
+
+		await test.step('several cables held by an unplug do not go onto an input that takes one', async () => {
+			await drag(page, await handle(page, sw, 'input', 'target'), await handle(page, m, 'input', 'target'), { ctrl: true });
+			await expect(page.getByTestId('toast')).toContainText('takes one cable');
+			expect(await wires(), 'both cables stay where they were').toEqual(['a.out>sw.input', 'b.out>sw.input']);
+		});
+
+		await test.step('a node added from a multi input takes a place after the cables the input holds', async () => {
+			const inp = await handle(page, sw, 'input', 'target');
+			await page.mouse.click(inp.x, inp.y);
+			await menu.fill('Constant');
+			await page.getByTestId('add-menu-list').locator('.item', { hasText: 'Constant' }).first().click();
+			const pane = (await page.locator('.svelte-flow__pane').boundingBox())!;
+			await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 80, { steps: 4 });
+			await expect(page.getByTestId('placement-ghost')).toBeVisible();
+			await page.mouse.click(pane.x + pane.width / 2, pane.y + pane.height - 80);
+			await expect.poll(wires).toEqual(['a.out>sw.input', 'b.out>sw.input', 'new.out>sw.input']);
+			await expect(page.locator('.svelte-flow__edge-label')).toHaveText(['1', '2', '3']);
+		});
+	} finally {
+		await page.keyboard.up('Control');
+		await page.mouse.up();
+		await resetPatch(page);
+	}
+});

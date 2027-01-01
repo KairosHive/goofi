@@ -4,6 +4,9 @@
 use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
+#[path = "_shared.rs"]
+mod shared;
+
 #[derive(Default)]
 struct Emd;
 
@@ -130,18 +133,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("How many passes each oscillation is refined by. More is cleaner and slower."),
         ..ParamDecl::new("emd", "siftings", ParamSpec::Num { default: &[10.0], min: 1.0, max: 100.0, int: true, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Which axis holds the samples. -1 is time."),
-        ..ParamDecl::new("emd", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    shared::axis("emd", &[-1.0], "Which axis holds the samples. -1 is time."),
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

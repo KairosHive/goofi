@@ -1,9 +1,12 @@
 //! Spiking — a network of spiking neurons with conduction delays, in Rust and with no dependency.
 //! Neurons sit in space, wire preferentially to their neighbours, and a spike takes time to arrive.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, floats};
+
+#[path = "_model.rs"]
+mod model;
 
 /// Each model in its own units: where it rests, where it fires, and the current that means "one".
 struct Cell {
@@ -131,24 +134,18 @@ impl Node for Spiking {
         let noise = p.f64("neuron", "noise").unwrap_or(0.05).max(0.0);
         let background = p.f64("neuron", "drive").unwrap_or(1.0);
         let synapse = p.f64("network", "weight").unwrap_or(1.0);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(2000.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
 
         let external = inp.get("input").map(floats).transpose()?.map(|(_, v)| v).unwrap_or_default();
         if !external.is_empty() && external.len() != 1 && external.len() != n {
             return Err(format!("input is {} long; it must be one value or one per neuron ({n})", external.len()).into());
         }
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let (mut potentials, mut spikes) = (vec![0f32; n * cols], vec![0f32; n * cols]);
-        let mut rate = vec![0f32; cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 2000.0) else { return Ok(()) };
+        let (mut potentials, mut spikes) = (vec![0f32; n * run.cols], vec![0f32; n * run.cols]);
+        let mut rate = vec![0f32; run.cols];
         let mut fired = Vec::new();
 
-        for t in 0..steps {
+        for t in 0..run.steps {
             let slot = self.at * n;
             fired.clear();
             for i in 0..n {
@@ -197,17 +194,17 @@ impl Node for Spiking {
             }
             self.at = (self.at + 1) % self.slots;
 
-            if block {
+            if run.block {
                 for (i, v) in self.v.iter().enumerate() {
-                    potentials[i * cols + t] = ((v - unit.rest) / (unit.fire - unit.rest)) as f32;
+                    potentials[i * run.cols + t] = ((v - unit.rest) / (unit.fire - unit.rest)) as f32;
                 }
                 for i in &fired {
-                    spikes[i * cols + t] = 1.0;
+                    spikes[i * run.cols + t] = 1.0;
                 }
                 rate[t] = (fired.len() as f64 / (n as f64 * dt)) as f32;
             }
         }
-        if !block {
+        if !run.block {
             for (i, v) in self.v.iter().enumerate() {
                 potentials[i] = ((v - unit.rest) / (unit.fire - unit.rest)) as f32;
             }
@@ -218,12 +215,9 @@ impl Node for Spiking {
         }
 
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("n{i}").into())).collect();
-        let shape = if block { vec![n, cols] } else { vec![n] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("potentials", Data::array_f32(shape.clone(), bytes(&potentials), meta.clone())?);
-        out.set("spikes", Data::array_f32(shape, bytes(&spikes), meta)?);
-        let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("rate", Data::array_f32(vec![cols], bytes(&rate), scalar)?);
+        out.set("potentials", run.rows(&potentials, names.clone())?);
+        out.set("spikes", run.rows(&spikes, names)?);
+        out.set("rate", run.series(&rate)?);
         Ok(())
     }
 
@@ -316,16 +310,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step. Half a millisecond suits all three models."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.0005], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the layout, the wiring and the noise. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the layout, the wiring and the noise. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Wire the network again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time. At the default `sim.dt` this runs the network in real time."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[2000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time. At the default `sim.dt` this runs the network in real time.", &[2000.0], 20_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

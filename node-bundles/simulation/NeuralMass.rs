@@ -1,9 +1,12 @@
 //! NeuralMass — a population of neurons as one variable, and a network of those populations wired
 //! by a connectome. Jansen-Rit is the model an alpha rhythm comes out of.
 
-use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
+use goofi_core::{Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, square};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, floats, square};
+
+#[path = "_model.rs"]
+mod model;
 
 /// How many state variables one population carries.
 fn rank(model: &str) -> usize {
@@ -107,8 +110,6 @@ impl Node for NeuralMass {
         let base = p.f64("mass", "drive").unwrap_or(1.5);
         let noise = p.f64("mass", "noise").unwrap_or(0.7).max(0.0);
         let dt = p.f64("sim", "dt").unwrap_or(0.001).max(1e-6);
-        let sfreq = p.f64("output", "sfreq").unwrap_or(1000.0).max(1.0);
-        let block = p.str("output", "mode").unwrap_or("value") == "block";
         let external = inp.get("input").map(floats).transpose()?.map(|(_, v)| v).unwrap_or_default();
         if !external.is_empty() && external.len() != 1 && external.len() != n {
             return Err(format!("input is {} long; it must be one value or one per population ({n})", external.len()).into());
@@ -116,15 +117,11 @@ impl Node for NeuralMass {
         // Jansen-Rit's own drive is a pulse rate in the hundreds; the others live near 1.
         let scale = if model == "jansenrit" { 150.0 } else { 1.0 };
 
-        let steps = self.clock.due(c.now, sfreq);
-        if block && steps == 0 {
-            return Ok(());
-        }
-        let cols = if block { steps } else { 1 };
-        let mut values = vec![0f32; n * cols];
+        let Some(run) = model::Run::due(&mut self.clock, c.now, p, 1000.0) else { return Ok(()) };
+        let mut values = vec![0f32; n * run.cols];
         let mut seen = vec![0.0; n];
         let mut next = self.state.clone();
-        for t in 0..steps {
+        for t in 0..run.steps {
             for (i, o) in seen.iter_mut().enumerate() {
                 *o = observe(&model, &self.state[i * vars..(i + 1) * vars]);
             }
@@ -152,22 +149,20 @@ impl Node for NeuralMass {
                 self.stale = true;
                 return Err(format!("{model} ran away — lower `sim.dt`, `mass.coupling` or `mass.drive`").into());
             }
-            if block {
+            if run.block {
                 for i in 0..n {
-                    values[i * cols + t] = observe(&model, &self.state[i * vars..(i + 1) * vars]) as f32;
+                    values[i * run.cols + t] = observe(&model, &self.state[i * vars..(i + 1) * vars]) as f32;
                 }
             }
         }
-        if !block {
+        if !run.block {
             for i in 0..n {
                 values[i] = observe(&model, &self.state[i * vars..(i + 1) * vars]) as f32;
             }
         }
 
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("region{i}").into())).collect();
-        let shape = if block { vec![n, cols] } else { vec![n] };
-        let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
+        out.set("out", run.rows(&values, names)?);
         Ok(())
     }
 
@@ -226,16 +221,10 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("Model seconds per step. Jansen-Rit needs a millisecond or less."),
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.001], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Seeds the starting state and the noise. Negative takes a fresh one from the clock."),
-        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
-    },
+    model::seed("Seeds the starting state and the noise. Negative takes a fresh one from the clock."),
     ParamDecl { doc: Some("Start the network over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     MODE,
-    ParamDecl {
-        doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[1000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
-    },
+    model::sfreq("Steps per second of real time, and the sample rate of an emitted block.", &[1000.0], 20_000.0),
 ];
 
 static MANIFEST: Manifest = Manifest {

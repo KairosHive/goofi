@@ -130,6 +130,7 @@ pub fn catalog() -> Value {
             "feeds": SlotType::ALL.iter().filter(|into| t.feeds(**into)).map(|into| into.name()).collect::<Vec<_>>(),
             "engine_local": t.engine_local(),
         })).collect::<Vec<_>>(),
+        "seams": seams().map(|(from, into, ty)| json!({ "from": from.name(), "into": into.name(), "type": ty })).collect::<Vec<_>>(),
         "panel_types": PANEL_TYPES.iter().map(|p| json!({
             "id": p.id, "title": p.title, "icon": p.icon, "accepts_node": p.accepts_node, "doc": p.doc,
         })).collect::<Vec<_>>(),
@@ -163,6 +164,13 @@ pub fn catalog() -> Value {
     })
 }
 
+/// Every pair of kinds a seam node joins, with that node's type.
+fn seams() -> impl Iterator<Item = (SlotType, SlotType, String)> {
+    SlotType::ALL
+        .iter()
+        .flat_map(|from| SlotType::ALL.iter().filter_map(move |into| Some((*from, *into, goofi_core::seam_type(*from, *into)?))))
+}
+
 /// The frontend's vocabulary module, generated from the tables above and checked into the tree.
 pub fn typescript() -> String {
     let dtypes = SlotType::ALL.iter().map(|t| format!("'{}'", t.name())).collect::<Vec<_>>().join(" | ");
@@ -171,6 +179,7 @@ pub fn typescript() -> String {
         .flat_map(|out| SlotType::ALL.iter().filter(|into| out.feeds(**into)).map(move |into| format!("'{}>{}'", out.name(), into.name())))
         .collect::<Vec<_>>()
         .join(", ");
+    let seams = seams().map(|(from, into, ty)| format!("'{}>{}': '{ty}'", from.name(), into.name())).collect::<Vec<_>>().join(", ");
     let defaults = SlotType::ALL
         .iter()
         .map(|t| format!("\t{}: '{}',\n", t.name(), default_kind(*t)))
@@ -407,6 +416,11 @@ pub fn typescript() -> String {
          /** Which output kind may feed which input kind — the manager's one link rule, projected. */\n\
          export const FEEDS: ReadonlySet<string> = new Set([{feeds}]);\n\
          export const feeds = (out: SlotDtype, into: SlotDtype): boolean => FEEDS.has(`${{out}}>${{into}}`);\n\
+         \n\
+         /** The seam node that carries one kind onto the plane of another, by `from>into`: what\n\
+          *  `link add --convert` wires through when the library has it. */\n\
+         export const SEAMS: Readonly<Record<string, string>> = {{ {seams} }};\n\
+         export const seamType = (from: SlotDtype, into: SlotDtype): string | undefined => SEAMS[`${{from}}>${{into}}`];\n\
          \n\
          /** The kind a slot of each dtype opens with, before a viewer has stored one of its own. */\n\
          export const DEFAULT_KIND: Record<SlotDtype, ViewerKind> = {{\n{defaults}}};\n",

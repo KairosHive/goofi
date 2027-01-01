@@ -6,6 +6,9 @@ use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, Outpu
     SlotDecl, Tag,
 };
 
+#[path = "_shared.rs"]
+mod shared;
+
 const G: &str = "cycle";
 const HZ: Show = Show { param: "unit", any_of: &["Hz"] };
 const SAMPLES: Show = Show { param: "unit", any_of: &["samples"] };
@@ -104,19 +107,9 @@ static PARAMS: &[ParamDecl] = &[
         doc: Some("How many of the latest complete cycles to average. Nothing comes out until that many have arrived."),
         ..ParamDecl::new(G, "count", ParamSpec::Num { default: &[10.0], min: 1.0, max: 1000.0, int: true, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        doc: Some("Which axis to cut into cycles, negative from the end. -1 is time."),
-        section: 1,
-        ..ParamDecl::new(G, "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
-    },
+    ParamDecl { section: 1, ..shared::axis(G, &[-1.0], "Which axis to cut into cycles, negative from the end. -1 is time.") },
 ];
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
+static INPUTS: &[SlotDecl] = &[shared::INPUT];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 
 static MANIFEST: Manifest = Manifest {

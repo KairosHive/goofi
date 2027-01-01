@@ -149,7 +149,6 @@
 	let flowEdges = $state.raw<Edge[]>([]);
 	// Bumped to force a flowEdges re-derive: SvelteFlow inserts a dropped connection optimistically
 	// before `onConnect` runs, and a REJECTED wire produces no doc echo to rebuild from.
-	let reconcileTick = $state(0);
 
 	// The stack of instance ids this editor has descended into; empty = top level.
 	const enteredPath = $derived(pathToArray(asStateObject(panelState).subpatchPath));
@@ -274,10 +273,17 @@
 	// Every link, rerouted to the nearest VISIBLE boundary port in the entered scope. A port's own
 	// inner wire is one of them: it is a link like any other, drawn where its port is drawn.
 	$effect(() => {
-		reconcileTick; // re-derive on demand to drop an optimistic ghost edge after a rejected wire
 		const previous = new Map(untrack(() => flowEdges).map((e) => [e.id, e]));
 		const next: Edge[] = [];
+		// The document's link order is each input's wire order. A multi input that holds several
+		// cables shows it: each cable carries its number.
+		const wires = new Map<string, number>();
+		for (const l of g.links) wires.set(`${l.node_in}/${l.slot_in}`, (wires.get(`${l.node_in}/${l.slot_in}`) ?? 0) + 1);
+		const seen = new Map<string, number>();
 		for (const l of g.links) {
+			const slot = `${l.node_in}/${l.slot_in}`;
+			const nth = (seen.get(slot) ?? 0) + 1;
+			seen.set(slot, nth);
 			const src = drawEndpoint(l.node_out, l.slot_out);
 			const dst = drawEndpoint(l.node_in, l.slot_in);
 			if (!src || !dst) continue;
@@ -285,6 +291,7 @@
 			const id = linkKey(l);
 			next.push({
 				id,
+				label: (wires.get(slot) ?? 0) > 1 ? String(nth) : undefined,
 				source: src.node,
 				sourceHandle: src.handle,
 				target: dst.node,
@@ -320,34 +327,19 @@
 		return { node_out: c.source, node_in: c.target, slot_out: c.sourceHandle, slot_in: c.targetHandle };
 	}
 
-	/** A refused cable write says so under `label`, and the rebuild redraws what the patch holds. */
-	const refused = (label: string) => (e: unknown): void => {
-		notify().failure(label, e);
-		reconcileTick++;
-	};
+	/** A refused cable write says so under `label`. */
+	const refused = (label: string) => (e: unknown): void => notify().failure(label, e);
 
-	function onConnect(c: Connection): void {
+	/** Flow's connection, vetoed: the document is the one owner of edges, so the cable is drawn
+	 * when the manager holds it. */
+	function onConnect(c: Connection): false {
 		const link = linkOf(c);
-		if (!link) return;
-		// Every cable is one `add_link`, the pill's included: a port is a node to the op vocabulary,
-		// and a top-level wire to a collapsed facade is spliced to the inner leaf by the bridge.
-		void g.addLink(link).catch(refused('Connect'));
-	}
-
-	/** Drag an existing edge's endpoint to a new slot. Remove + add are one history entry, so a
-	 * single undo reverts the move. */
-	function onReconnect(oldEdge: Edge, c: Connection): void {
-		const was = linkOf(oldEdge);
-		const link = linkOf(c);
-		if (!was || !link) return;
-		void history()
-			.transaction('Reconnect link', async (step) => {
-				await g.removeLink(was, step);
-				await g.addLink(link, step);
-			})
-			// `transaction` re-throws, so a refused move needs this catch: the rebuild puts every
-			// cable back where `g.links` says it is.
-			.catch(refused('Reconnect'));
+		// A lit cable takes the release, unless the pointer is on a slot itself: Flow snaps to a
+		// slot from farther away than the cable's glow gives way.
+		const lit = drop !== null && cablePointer !== null && !handleAt(cablePointer);
+		// Every cable is one `link add`, the pill's included: a port is a node to the op vocabulary.
+		if (link && !lit) void g.addLink(link).catch(refused('Connect'));
+		return false;
 	}
 
 	function onEdgeClick(args: { edge: Edge; event: MouseEvent }): void {
@@ -359,7 +351,7 @@
 	function endAt(node: string, slot: string | null | undefined, side: 'source' | 'target'): End | null {
 		const n = g.nodeById(node);
 		const dtype = slot ? (side === 'source' ? n?.output_slots : n?.input_slots)?.[slot] : undefined;
-		return slot && dtype ? { node, slot, dtype } : null;
+		return slot && dtype ? { node, slot, dtype, multi: side === 'target' && (n?.input_multi ?? []).includes(slot) } : null;
 	}
 
 	function cableOf(e: Edge): Cable | null {
@@ -418,26 +410,9 @@
 		if (next?.id !== glow?.id || convert !== (glow?.convert ?? false)) glow = next ? { id: next.id, convert } : null;
 	}
 
-	/** Run a plan in `step`, and answer the converter each added wire was given, null for a bare one. */
-	async function applyEdits(edits: Edit[], step: Step): Promise<(string | null)[]> {
-		const made: (string | null)[] = [];
-		for (const e of edits) {
-			if (e.op === 'remove') {
-				await g.removeLink(e.link, step);
-				continue;
-			}
-			if (!e.via) {
-				await g.addLink(e.link, step);
-				made.push(null);
-				continue;
-			}
-			const uid = await g.addNode(e.via.type, between(e.link.node_out, e.link.node_in), entered ?? undefined, step);
-			await g.addLink({ node_out: e.link.node_out, slot_out: e.link.slot_out, node_in: uid, slot_in: e.via.input }, step);
-			await g.addLink({ node_out: uid, slot_out: e.via.output, node_in: e.link.node_in, slot_in: e.link.slot_in }, step);
-			made.push(uid);
-		}
-		return made;
-	}
+	/** Send a plan as ONE command in `step`: whole or not at all. Answers, per edit, the converter
+	 * the manager placed for it, null for a bare wire. */
+	const applyEdits = (edits: Edit[], step: Step): Promise<(string | null)[]> => g.editCables(rewire.cableOps(edits, between), step);
 
 	/** The grid point halfway between two cards: where a converter between them is born. */
 	function between(a: string, b: string): [number, number] | undefined {
@@ -475,8 +450,12 @@
 
 	const sameSlot = (a: { node: string; slot: string }, b: { node: string; slot: string }): boolean => a.node === b.node && a.slot === b.slot;
 
+	// Where a cable in flight is, for the release to read.
+	let cablePointer: Point | null = null;
+
 	function onCableMove(e: PointerEvent): void {
 		const p = { x: e.clientX, y: e.clientY };
+		cablePointer = p;
 		nameNear(p);
 		const from = cableFrom;
 		if (!from) return;
@@ -497,10 +476,10 @@
 		publishCableNear(new Set());
 	}
 
-	function onCableStart(from: { nodeId: string | null; handleId: string | null; handleType: Side | null } | null): void {
+	function onCableStart(from: { nodeId: string | null; handleId: string | null; handleType: Side | null }): void {
 		armNames();
-		const end = from?.nodeId && from.handleType ? endAt(from.nodeId, from.handleId, from.handleType) : null;
-		cableFrom = end && from?.handleType ? { end, side: from.handleType } : null;
+		const end = from.nodeId && from.handleType ? endAt(from.nodeId, from.handleId, from.handleType) : null;
+		cableFrom = end && from.handleType ? { end, side: from.handleType } : null;
 		// On `window`, not the panel: a cable dragged past the panel's edge is still in flight.
 		window.addEventListener('pointermove', onCableMove);
 	}
@@ -509,6 +488,7 @@
 		window.removeEventListener('pointermove', onCableMove);
 		cableAnchors = [];
 		cableFrom = null;
+		cablePointer = null;
 		setDrop(null);
 		publishCableNear(new Set());
 	}
@@ -519,9 +499,11 @@
 		const from = cableFrom;
 		const plan = drop;
 		onCableEnd();
-		if (!from || (state.isValid && state.toHandle)) return;
+		if (!from) return;
 		const at = eventPoint(event);
 		const h = at ? handleAt({ x: at.clientX, y: at.clientY }) : null;
+		// Flow's own connection went to `onConnect`, which left a lit cable to this release.
+		if (state.isValid && state.toHandle && !(plan && !h)) return;
 		const sibling = h && h.node === from.end.node && h.side === from.side && h.slot !== from.end.slot ? endAt(h.node, h.slot, h.side) : null;
 		if (sibling) swapSlots(from.side, from.end, sibling);
 		else if (plan && !h) rewireNow(plan.label, plan.edits);
@@ -531,8 +513,8 @@
 		const all = cables();
 		if (rewire.cablesAt(all, side, a).length + rewire.cablesAt(all, side, b).length === 0) return;
 		const edits = rewire.swapEdits(all, side, a, b);
-		if (edits) rewireNow('Swap cables', edits);
-		else notify().failure('Swap cables', 'the slots carry different data types');
+		if (typeof edits === 'string') notify().failure('Swap cables', edits);
+		else if (edits) rewireNow('Swap cables', edits);
 	}
 
 	// Ctrl-drag on a slot: its cables come off it and follow the pointer by their loose ends.
@@ -621,8 +603,8 @@
 			const to = h.side === u.side && !sameSlot(h, u.at) ? endAt(h.node, h.slot, h.side) : null;
 			if (!to) return;
 			const edits = rewire.moveEdits(u.moved, u.side, to);
-			if (edits) rewireNow('Move cable', edits);
-			else notify().failure('Move cable', 'the slots carry different data types');
+			if (typeof edits === 'string') notify().failure('Move cable', edits);
+			else rewireNow('Move cable', edits);
 		} else if (plan) rewireNow(plan.label, plan.edits);
 		else rewireNow('Unplug cable', u.moved.map((c) => ({ op: 'remove', link: rewire.linkOf(c) })));
 	}
@@ -667,7 +649,8 @@
 				const edits = node ? rewire.insertEdits(types(), insert.cable, { ...insert.input, node }, { ...insert.output, node }) : null;
 				if (!edits) return;
 				const base = cables().filter((c) => c.to.node === node);
-				const [convIn, convOut] = await applyEdits(edits, step);
+				// The plan's two edits: the cable moved onto the output, then the wire into the input.
+				const [convOut, convIn] = await applyEdits(edits, step);
 				if (insert.many) picker = { at, node, cable: insert.cable, input: insert.input.slot, output: insert.output.slot, convIn, convOut, base, step };
 			})
 			.catch(refused(plan.label));
@@ -689,8 +672,8 @@
 		};
 	});
 
-	/** Move one end of the inserted wire to `slot`, in the insert's own undo step. The slot it
-	 * leaves takes back the cable it held before. */
+	/** Move one end of the inserted wire to `slot`, in the insert's own undo step and as one
+	 * command. The slot it leaves takes back the cable it held before. */
 	async function pickSlot(side: 'input' | 'output', slot: string): Promise<void> {
 		const p = picker;
 		if (!p || picking || slot === p[side]) return;
@@ -698,18 +681,24 @@
 		const old = endAt(p.node, p[side], flowSide);
 		const next = endAt(p.node, slot, flowSide);
 		const conv = side === 'input' ? p.convIn : p.convOut;
-		const wire = old && next ? (side === 'input' ? rewire.wireEdit(types(), p.cable.from, next) : rewire.wireEdit(types(), next, p.cable.to)) : null;
-		if (!old || !wire) return;
+		const [from, to] = side === 'input' ? [p.cable.from, old] : [old, p.cable.to];
+		const wire = from && to && next ? (side === 'input' ? rewire.wireEdit(types(), from, next) : rewire.wireEdit(types(), next, to)) : null;
+		const seam = conv && from && to ? rewire.converter(types(), from.dtype, to.dtype) : null;
+		if (!from || !to || wire?.op !== 'add' || (conv && !seam)) return;
+		// The wire that reaches the input now: from the source itself, or from the converter between.
+		const now = { node_out: conv ?? from.node, slot_out: seam?.output ?? from.slot, node_in: to.node, slot_in: to.slot };
+		const ops = [
+			...rewire.cableOps([{ op: 'move', link: now, to: wire.link, via: wire.via }], between),
+			// The converter it came through has no wire to carry now.
+			...(conv ? [{ op: 'node remove', payload: { node: conv } }] : []),
+			...(side === 'input' ? rewire.cableOps(rewire.cablesAt(p.base, 'target', to).map((c) => ({ op: 'add', link: rewire.linkOf(c), via: null }))) : [])
+		];
 		picking = true;
 		try {
-			await history().transaction(p.step.label, async (step) => {
-				// A converter takes both of its cables with it.
-				if (conv) await g.removeNode(conv, step);
-				else await g.removeLink(side === 'input' ? rewire.linkOf({ from: p.cable.from, to: old }) : rewire.linkOf({ from: old, to: p.cable.to }), step);
-				if (side === 'input') for (const c of rewire.cablesAt(p.base, 'target', old)) await g.addLink(rewire.linkOf(c), step);
-				const [made] = await applyEdits([wire], step);
-				if (picker === p) picker = side === 'input' ? { ...p, input: slot, convIn: made } : { ...p, output: slot, convOut: made };
-			}, p.step).catch(refused(p.step.label));
+			const [made] = await g.editCables(ops, p.step);
+			if (picker === p) picker = side === 'input' ? { ...p, input: slot, convIn: made } : { ...p, output: slot, convOut: made };
+		} catch (e) {
+			refused(p.step.label)(e);
 		} finally {
 			picking = false;
 		}
@@ -1096,11 +1085,7 @@
 	): Promise<void> {
 		const matchedSlot = seedSlot(seed, picked);
 		if (!matchedSlot) return;
-		// Inputs take a single source, so an existing cable is replaced; outputs fan out.
-		if (seed.side === 'target') {
-			const existing = g.links.filter((l) => l.node_in === seed.node && l.slot_in === seed.slot);
-			for (const l of existing) await g.removeLink(l, step).catch(() => {});
-		}
+		// The manager owns what an input holds: a single input gives up its cable, a multi one keeps all.
 		const link =
 			seed.side === 'source'
 				? { node_out: seed.node, slot_out: seed.slot, node_in: newName, slot_in: matchedSlot }
@@ -1226,12 +1211,9 @@
 	hint={!pendingPlacement && !menuOpen}
 	{nodeTypes}
 	deleteKey={null}
-	onconnect={onConnect}
-	onreconnect={onReconnect}
+	onbeforeconnect={onConnect}
 	onconnectstart={(_, from) => onCableStart(from)}
 	onconnectend={onConnectEnd}
-	onreconnectstart={() => onCableStart(null)}
-	onreconnectend={onCableEnd}
 	onnodedragstart={onNodeDragStart}
 	onnodedrag={onNodeDrag}
 	onnodedragstop={onNodeDragStop}
