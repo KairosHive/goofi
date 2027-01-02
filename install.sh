@@ -322,14 +322,14 @@ first() {
 
 # The name that the system has for a directory, through every link. For one that is not
 # there yet: the name of the part that is there, and the rest as it is spelled. A link in it
-# that leads to no directory can lead anywhere later: it is the answer, and a failure.
+# that cannot be followed can lead anywhere later: it is the answer, and a failure.
 real() {
     at=$1 rest=''
     until there=$(cd "$at" 2> /dev/null && pwd -P); do
         [ ! -L "$at" ] || { say "$at" && return 1; }
         case $at in
             */?*) rest=/${at##*/}$rest at=${at%/*} ;;
-            *) there=${at%/} && break ;;
+            *) there=$at && break ;;
         esac
         case $at in '' | [A-Za-z]:) at=$at/ ;; esac
     done
@@ -365,21 +365,26 @@ fresh() {
 }
 
 # The two places are goofi's own and apart, or nothing is changed: an update replaces the
-# program directory and a removal takes both away. Neither is the root of a drive or holds the
-# user's own home, and neither holds the other, by the names of the system: a link can spell
-# one place apart from the place that holds it. An installed goofi reads its home in a file.
+# program directory, through a place beside it, and a removal takes both away. Neither is the
+# root of a drive or holds the user's own home, and neither holds the other, by the names of
+# the system: a link can spell one place apart from the place that holds it. A link that
+# cannot be followed can lead into the other place later, so a new install refuses it. The
+# home of an installed goofi can be behind one, on a disk that is away: nothing is there to
+# lose. That goofi reads its home in a file.
 apart() {
     way=${old:+ (the file $root/home names the home of this goofi)}
+    link='is a link that cannot be followed: make its directory, or name a place with no such link'
     mine=$(real "$user") || mine=$user
-    program=$(real "$root") || fail "$program is a link to no directory: name the program directory itself"
-    data=$(real "$home") || fail "$data is a link to no directory: name the home itself$way"
+    program=$(real "$root") || fail "$program $link"
+    data=$(real "$home") || [ -n "$old" ] || fail "$data $link"
     for place in "$root" "$home"; do
         case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
     done
-    for held in "$program" "$data"; do
-        case $mine/ in "$held/"*) fail "$held holds your own home: it is not a directory of goofi's own" ;; esac
+    for own in "$mine" "$user"; do
+        case $own/ in "$program/"*) fail "$root holds your own home: it is not a directory of goofi's own" ;; esac
+        case $own/ in "$data/"*) fail "$home holds your own home: it is not a directory of goofi's own$way" ;; esac
     done
-    case $data/ in "$program/"*) fail "the home of goofi is in its program directory: $home$way" ;; esac
+    case $data/ in "$program/"* | "$program.old/"* | "$program.new/"*) fail "the home of goofi is in its program directory, or where an update puts that directory: $home$way" ;; esac
     case $program/ in "$data/"*) fail "the program directory is in the home of goofi: $root$way" ;; esac
 }
 
