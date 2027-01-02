@@ -81,12 +81,12 @@ run them. The installer shows one screen and changes nothing before you choose. 
 installed, the screen holds the two settings of an install, the directory of the program
 (`~/.local/share/goofi`) and goofi's home (`~/.goofi`), and Install is under the cursor. Run
 it again to update goofi, where a newer version is released, or to remove it. Move with the
-arrow keys and press Enter, or type the number of a row and Enter. It takes no option. With
+arrow keys and press Enter. It takes no option. Where the output is
 no terminal, as for an agent or a job, the same command prints the same rows with the
 variable of each, changes nothing, and ends. The command then runs an action with its name in
 `GOOFI_INSTALLER_MODE` (`install`, `update` or `uninstall`), and a setting in its own
-variable: `GOOFI_INSTALL` for the directory of the program, `GOOFI_HOME` for the home,
-`GOOFI_REMOVE_FILES=yes` to remove your files too with an uninstall. An action that the
+variable: for a new install `GOOFI_INSTALL` for the directory of the program and `GOOFI_HOME`
+for the home, and `GOOFI_REMOVE_FILES=yes` to remove your files too with an uninstall. An action that the
 screen does not offer stops the script.
 
 ```sh

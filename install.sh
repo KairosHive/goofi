@@ -7,17 +7,17 @@
 # install and the install; with one, an update, where the release page has a newer version,
 # and a removal. It takes no option.
 #
-# At a terminal a person chooses a row with the arrow keys or its number, and Enter. With no
-# terminal, as for an agent or a job, nobody can answer: the script prints the same rows with
-# the variable of each, changes nothing, and ends. The same command then runs an action with
-# its name in a variable, and a setting in its own:
+# At a terminal a person chooses a row with the arrow keys and Enter. Where the output is no
+# terminal, as for the tool of an agent or a job, nobody can answer: the script prints the
+# same rows with the variable of each, changes nothing, and ends. The same command then runs
+# an action with its name in a variable, and a setting in its own:
 #
 #   curl -fsSL .../install.sh | GOOFI_INSTALLER_MODE=install sh
 #
 #   GOOFI_INSTALLER_MODE  the action to run with no question: install, update or uninstall.
 #                         One that the screen does not offer stops the script.
-#   GOOFI_INSTALL         the directory of the program, not `~/.local/share/goofi` or the
-#                         goofi that is found
+#   GOOFI_INSTALL         the directory of the program of a new install, not
+#                         `~/.local/share/goofi`
 #   GOOFI_HOME            the home of a new install, not `~/.goofi`: the variable of goofi
 #   GOOFI_REMOVE_FILES    yes: an uninstall removes the files of the user in the home too
 #   GOOFI_FROM            the URL of release files, not the latest release's
@@ -62,14 +62,13 @@ shown() { case $1 in "$user"/*) say "~${1#"$user"}" ;; *) say "$1" ;; esac; }
 raw() { [ -z "$tui" ] || { stty -icanon -echo min 1 time 0 < /dev/tty && printf '%s' "$escape[?7l" >&4; }; }
 cooked() { [ -z "$tui" ] || { stty "$saved" < /dev/tty && printf '%s' "$escape[?7h" >&4; }; }
 
-# One key of the person at the terminal, in `pressed`: `up`, `down`, `enter`, the digit of a
-# row, `other`, or `gone` where the terminal answers no more.
+# One key of the person at the terminal, in `pressed`: `up`, `down`, `enter`, `other`, or
+# `gone` where the terminal answers no more.
 key() {
     code=$(dd bs=1 count=1 <&3 2> /dev/null | od -An -tu1 | tr -d ' \n')
     case $code in
         '') pressed=gone ;;
         10 | 13) pressed=enter ;;
-        49 | 5[0-7]) pressed=$((code - 48)) ;;
         27)
             # An arrow is the escape and two more bytes, which are there at once: a tenth of a
             # second tells the Escape key from it.
@@ -81,12 +80,12 @@ key() {
     esac
 }
 
-# Take the choice of one row of a screen, in `chosen`. `$1` is the text above the rows, `$2`
-# the word of the row under the cursor at the start, unless `cursor` names one, and each
-# argument after them is a row, `word|label|value`: the one text of a setting or an action,
-# for every caller. The word of a setting is its variable, the word of an action is its name
-# in GOOFI_INSTALLER_MODE, and a row with no word is for a person alone. A row that starts
-# with `-` is grey: it cannot be chosen, and its value says why.
+# Take the choice of one row of a screen, in `chosen`, with its label in `label`. `$1` is the
+# text above the rows, `$2` the word of the row under the cursor at the start, unless `cursor`
+# names one, and each argument after them is a row, `word|label|value`: the one text of a
+# setting or an action, for every caller. The word of a setting is its variable, the word of
+# an action is its name in GOOFI_INSTALLER_MODE, and a row with no word is for a person
+# alone. A row that starts with `-` is grey: it cannot be chosen, and its value says why.
 #
 # With a mode, the action of that name is the choice, and one that is not there or is grey
 # stops the script. Else a person chooses at the terminal, on a screen that is drawn again at
@@ -98,13 +97,16 @@ screen() {
         actions=''
         for row in "$@"; do
             word=${row%%|*}
-            case $word in
-                '' | *GOOFI_*) ;;
-                "$mode") chosen=$mode && return ;;
-                "-$mode") fail "GOOFI_INSTALLER_MODE=$mode cannot run now: ${row##*|}" ;;
-                *) actions="$actions ${word#-}" ;;
+            case ${word#-} in
+                '' | GOOFI_*) ;;
+                "$mode")
+                    case $word in -*) fail "GOOFI_INSTALLER_MODE=$mode cannot run now: ${row##*|}" ;; esac
+                    chosen=$mode && return
+                    ;;
+                *) case $word in -*) ;; *) actions="$actions $word" ;; esac ;;
             esac
         done
+        say "$text"
         fail "GOOFI_INSTALLER_MODE=$mode is no action here: the actions are$actions"
     fi
     if [ -z "$tui" ]; then
@@ -119,7 +121,7 @@ screen() {
                 -*) word=GOOFI_INSTALLER_MODE=${word#-} rest="not now|${rest#*|}" ;;
                 *) word=GOOFI_INSTALLER_MODE=$word ;;
             esac
-            printf '    %-32s %s   %s\n' "$word" "${rest%%|*}" "${rest#*|}"
+            printf '    %-32s %-18s  %s\n' "$word" "${rest%%|*}" "${rest#*|}"
         done
         say && say "  curl -fsSL $from/install.sh | GOOFI_INSTALLER_MODE=<action> sh"
         exit 0
@@ -137,20 +139,19 @@ screen() {
         number=0
         for row in "$@"; do
             number=$((number + 1)) rest=${row#*|}
-            line="${rest%%|*}   ${rest#*|}"
+            line=$(printf '%-18s  %s' "${rest%%|*}" "${rest#*|}")
             case $row in
-                -*) say "       $dim$line$off" >&4 ;;
-                *) [ "$number" = "$at" ] && say "  $cyan> $number  $line$off" >&4 || say "    $number  $line" >&4 ;;
+                -*) say "    $dim$line$off" >&4 ;;
+                *) [ "$number" = "$at" ] && say "  $cyan> $line$off" >&4 || say "    $line" >&4 ;;
             esac
         done
-        say "  ${dim}Arrow keys or a number, then Enter$off" >&4
+        say "  ${dim}Arrow keys, then Enter$off" >&4
         key
-        # The row that a key moves to: the next one that can be chosen, or the one of a digit.
+        # The row that a key moves to: the next one that can be chosen.
         case $pressed in
             up) to=$((at - 1)) && while case $grey in *" $to "*) ;; *) false ;; esac do to=$((to - 1)); done ;;
             down) to=$((at + 1)) && while case $grey in *" $to "*) ;; *) false ;; esac do to=$((to + 1)); done ;;
-            [1-9]) to=$pressed && case $grey in *" $to "*) to=0 ;; esac ;;
-            enter) eval "row=\${$at}" && chosen=${row%%|*} && return ;;
+            enter) eval "row=\${$at}" && chosen=${row%%|*} rest=${row#*|} && label=${rest%%|*} && return ;;
             gone) exit 1 ;;
             *) to=0 ;;
         esac
@@ -261,7 +262,7 @@ ART
 main() {
     [ $# = 0 ] || { say "usage: install.sh   (it takes no option: the head of the file names its variables)" >&2 && exit 2; }
     cyan='' green='' red='' dim='' off='' ok=+ no=x dot=-
-    if [ -t 1 ] && [ -z "${NO_COLOR+set}" ] && [ "${TERM-}" != dumb ]; then
+    if [ -t 1 ] && [ -z "${NO_COLOR+set}" ] && [ "${TERM:-dumb}" != dumb ]; then
         cyan=$(printf '\033[1;36m') green=$(printf '\033[32m') red=$(printf '\033[1;31m')
         dim=$(printf '\033[2m') off=$(printf '\033[0m')
     fi
@@ -272,25 +273,25 @@ main() {
     esac
     banner
 
-    # Who chooses. The mode, where the caller gave one. Else a person, where the screen is a
-    # terminal that can draw it and the keys of that terminal can be read: the tool of an
-    # agent takes the output, so it is no person even in a person's terminal. Else nobody.
+    # Who chooses. The mode, where the caller gave one. Else a person, where the output is a
+    # terminal that can draw the screen and the keys of that terminal can be read: a tool
+    # that takes the output, as that of an agent does, is no person even in a person's
+    # terminal. Else nobody.
     mode=${GOOFI_INSTALLER_MODE-} escape=$(printf '\033') tui='' cursor='' unpacked=''
     user=$(whole "$HOME")
-    if [ -z "$mode" ] && [ -t 1 ] && [ "${TERM-}" != dumb ] && saved=$({ stty -g < /dev/tty; } 2> /dev/null); then
+    if [ -z "$mode" ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && saved=$({ stty -g < /dev/tty; } 2> /dev/null); then
         exec 3< /dev/tty 4> /dev/tty
         tui=1
     fi
     trap 'cooked || :; [ -z "$unpacked" ] || rm -rf "$unpacked"' EXIT
     trap 'exit 1' HUP INT QUIT TERM
 
-    # The goofi that is installed: the one in the directory that the variable names, else the
-    # one that PATH finds, else the one that this script put on the PATH of new terminals, else
-    # one in the default place. A goofi is a directory that holds its toolchain: the rule of
-    # the program itself.
-    found=${GOOFI_INSTALL-}
-    [ -n "$found" ] || { found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && [ -d "$found/toolchain" ]; } || found=$(on_path find)
-    root=$(whole "${found:-$HOME/.local/share/goofi}")
+    # The goofi that is installed: the one that PATH finds, else the one that this script put
+    # on the PATH of new terminals. With none, the place of a new install, which can hold a
+    # goofi that is on no PATH. A user has one goofi: another place beside it is refused.
+    { found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && ours "$found"; } || { found=$(on_path find) && ours "$found"; } || found=''
+    root=$(whole "${found:-${GOOFI_INSTALL:-$HOME/.local/share/goofi}}")
+    [ -z "$found" ] || [ -z "${GOOFI_INSTALL-}" ] || [ "$(whole "$GOOFI_INSTALL")" = "$root" ] || fail "goofi is installed in $root: GOOFI_INSTALL names another directory"
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
     new=$(curl -fsSL --max-time 20 "$from/version" 2> /dev/null) || new=
     if [ -n "$tui" ]; then
@@ -301,28 +302,32 @@ main() {
         raw
         printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n%s' "$escape[14A${escape}7" >&4
     fi
-    if [ -d "$root/toolchain" ]; then installed; else fresh; fi
+    if ours "$root"; then installed; else fresh; fi
 }
+
+# A goofi that this script installed, which it may replace and remove: a directory with a
+# toolchain, as the program itself knows its own, and with the home that this script wrote.
+ours() { [ -d "$1/toolchain" ] && [ -f "$1/home" ]; }
 
 # No goofi is installed: the settings of a new install, and the install.
 fresh() {
     [ -n "$new" ] || fail "could not read $from/version"
     home=$(whole "${GOOFI_HOME:-$HOME/.goofi}") old=''
     while :; do
-        screen "  Install goofi $new" install "GOOFI_INSTALL|Program directory|$(shown "$root")" "GOOFI_HOME|Home directory   |$(shown "$home")" "install|Install|" "|Cancel|"
+        screen "  Install goofi $new" install "GOOFI_INSTALL|Program directory|$(shown "$root")" "GOOFI_HOME|Home directory|$(shown "$home")" "install|Install|" "|Cancel|"
         case $chosen in
             GOOFI_INSTALL)
-                edit "The directory of the program" "$root"
+                edit "$label" "$root"
                 root=$typed
                 # A goofi is there: the screen of an installed one, for that place.
-                if [ -d "$root/toolchain" ]; then
+                if ours "$root"; then
                     installed
                     return
                 fi
                 cursor=GOOFI_INSTALL
                 ;;
             GOOFI_HOME)
-                edit "The home of goofi" "$home"
+                edit "$label" "$home"
                 home=$typed cursor=GOOFI_HOME
                 ;;
             install) break ;;
@@ -359,12 +364,12 @@ installed() {
     all=${GOOFI_REMOVE_FILES:-no}
     case $all in yes | no) ;; *) fail "GOOFI_REMOVE_FILES is yes or no, not '$all'" ;; esac
     while :; do
-        files="GOOFI_REMOVE_FILES|With an uninstall, remove my nodes, recordings and settings too|$all"
-        [ -d "$home" ] || files="-$files: $(shown "$home") holds none"
+        files="GOOFI_REMOVE_FILES|An uninstall removes my nodes, recordings and settings too|$all"
+        [ -d "$home" ] || files="-$files: the home holds none"
         screen "  goofi $old is installed
     $dim$dot the program   $(shown "$root")$off
     $dim$dot its home      $(shown "$home")$off" "${update%%[-|]*}" "$update" "$files" \
-            "uninstall|Uninstall|the program, its place on PATH, and what goofi made in $(shown "$home/runtime")" "|Cancel|"
+            "uninstall|Uninstall|the program, and what goofi made in its home" "|Cancel|"
         case $chosen in
             GOOFI_REMOVE_FILES) case $all in no) all=yes ;; *) all=no ;; esac && cursor=GOOFI_REMOVE_FILES ;;
             update) install && return ;;

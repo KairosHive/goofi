@@ -59,7 +59,7 @@ left() {
 }
 # With no action named, the installer says how to name one and changes nothing. An action
 # that it does not offer stops it.
-if ! install > "$home/asked" || ! grep -q "GOOFI_INSTALLER_MODE=install " "$home/asked" || [ -e "$place" ] || [ -n "$(found)" ] || install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=update > /dev/null 2>&1; then
+if ! install > "$home/asked" || ! grep -q "GOOFI_INSTALLER_MODE=install " "$home/asked" || [ -e "$home/.local" ] || [ -n "$(found)" ] || install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=update > /dev/null 2>&1; then
     cat "$home/asked"
     echo "dist: with no action the installer did not print its actions or changed something, or it ran an action that it does not offer"
     exit 1

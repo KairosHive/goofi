@@ -71,11 +71,14 @@ under "Measured on 2027-01-01".
 - **Install.** One door now, the same on the three systems: `install.sh` from the release page
   (`curl | sh`; Git Bash on Windows), per user. It installs, updates and removes, and takes
   no option: one screen of rows, and one row is one text for every caller. A person chooses
-  at a terminal, which is where the output is a terminal and its keys can be read: the tool of
-  an agent takes the output, so that test needs no variable of an agent. Every other caller
+  at a terminal, which is where the output is a terminal and its keys can be read: a tool
+  that takes the output, as most tools of an agent do, fails that test with no variable of an
+  agent, and an agent with a terminal of its own is a person to it. Every other caller
   gets the rows printed with their variables and nothing changed, and runs an action by
   `GOOFI_INSTALLER_MODE`, with `GOOFI_INSTALL`, `GOOFI_HOME` and `GOOFI_REMOVE_FILES` for the
-  settings (owner, 2027-01-02). So a job names its action too.
+  settings (owner, 2027-01-02). So a job names its action too. The two places are settings of
+  a new install alone: a user has one goofi, which the installer knows by the `home` file
+  that it wrote, and it replaces and removes no other directory.
   goofi is in two places, the program directory (`~/.local/share/goofi`) and its home
   (`~/.goofi`); an install takes another for each. The installer writes the
   home beside the program (`home`), and goofi reads it there unless `GOOFI_HOME` names one.
