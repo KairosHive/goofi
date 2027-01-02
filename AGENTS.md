@@ -91,8 +91,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   same cargo build, writes the release files, which are the distribution as one archive and
   `version`, and signs the code in it with the command `<sign>`.
   `install.sh` installs, updates and removes, the same on the three systems. It takes no
-  option: it shows one screen, whose rows a person chooses with the arrow keys and an agent or
-  a person by their numbers. It unpacks the archive, puts its directory on the PATH of new
+  option: it shows one screen, whose rows a person chooses at a terminal. With no terminal it
+  prints the same rows and ends, and the same command runs an action that
+  `GOOFI_INSTALLER_MODE` names, with one variable for each setting. It unpacks the archive,
+  puts its directory on the PATH of new
   terminals, and writes the home of this goofi beside the program. It starts
   nothing of goofi. The release workflow publishes those files for a tag on main. Its gates are
   `tests/dist.sh` and, on Windows, `tests/sac.ps1`: goofi under an enforced policy of Smart App

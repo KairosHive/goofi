@@ -81,12 +81,19 @@ run them. The installer shows one screen and changes nothing before you choose. 
 installed, the screen holds the two settings of an install, the directory of the program
 (`~/.local/share/goofi`) and goofi's home (`~/.goofi`), and Install is under the cursor. Run
 it again to update goofi, where a newer version is released, or to remove it. Move with the
-arrow keys and press Enter, or type the number of a row and Enter. It takes no option: an
-agent or a script gives the same numbers, one on each line, on standard input
-(`sh install.sh < answers`), and reads the same screens as plain text. An empty line takes
-the row in brackets, and a line that is no row stops the script with that screen shown
-(`echo '?' | sh install.sh` shows the first screen and changes nothing). With no terminal and
-no answers each screen takes its row in brackets. The two directories are apart: neither
+arrow keys and press Enter, or type the number of a row and Enter. It takes no option. With
+no terminal, as for an agent or a job, the same command prints the same rows with the
+variable of each, changes nothing, and ends. The command then runs an action with its name in
+`GOOFI_INSTALLER_MODE` (`install`, `update` or `uninstall`), and a setting in its own
+variable: `GOOFI_INSTALL` for the directory of the program, `GOOFI_HOME` for the home,
+`GOOFI_REMOVE_FILES=yes` to remove your files too with an uninstall. An action that the
+screen does not offer stops the script.
+
+```sh
+curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.sh | GOOFI_INSTALLER_MODE=install sh
+```
+
+The two directories are apart: neither
 holds the other. It puts the program directory
 on the PATH of new terminals, so `goofi` starts it: one line in the files your shell reads at
 its start, and on Windows the PATH of your user. It writes where the home is beside the

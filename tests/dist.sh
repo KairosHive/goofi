@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The gate of the release files (`goofi-dist <dir>`): `install.sh` installs them as an agent
-# drives it, with the numbers of its rows on standard input, into a directory and with a home
-# that its screen takes, and a new terminal finds the program. Then, on a PATH whose build
+# drives it, with no terminal: it changes nothing until a variable names the action, then
+# installs into the directory and with the home that two more name, and a new terminal finds
+# the program. Then, on a PATH whose build
 # tools, uv, node, npm, git, pip and python
 # are decoys, and under variables that name a foreign Python and a foreign uv config, goofi
 # starts three times in that home, which it reads beside the program, builds two Rust nodes
@@ -9,7 +10,7 @@
 # start fetches the two Pythons and numpy into the home: the gate needs the network. It runs no
 # decoy, reads no site-packages of the user, leaves no directory of those tools in the home, and
 # keeps no cache entry that its last run did not use. It writes nothing into the distribution.
-# The installer then updates it, at the row in brackets, and it starts again in a home that
+# The installer then updates it, and it starts again in a home that
 # `GOOFI_HOME` names, where it makes everything anew. The installer then removes it: the
 # program, its place on PATH and what goofi made in its home go, and the user's files stay.
 #
@@ -32,14 +33,14 @@ printf 'export MINE="\351"\n\n\n' > "$home/.profile" && cp "$home/.profile" "$ho
 # The home goes at the end, and the goofi of the gate before it, where a new terminal still
 # finds it: on Windows the PATH of the user names it. The distribution is read-only during the
 # starts, and a removal needs it writable: an early end gives that back.
-trap '[ -z "$(found)" ] || { chmod -R u+w "$place"; printf "2\n" | install > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
+trap '[ -z "$(found)" ] || { chmod -R u+w "$place"; install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=uninstall > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
 
-# The installer, in the home of the gate and on a PATH with no goofi of this machine. Its
-# answers are the numbers of its rows, on standard input. The first call names the places. A
+# The installer, in the home of the gate and on a PATH with no goofi of this machine, with the
+# variables that a call gives and no other of its own. The first install names the places. A
 # call after it finds that goofi as a user's second call does. The shell is one with no file of
 # its own here, so the profile alone takes the PATH.
 install() {
-    env -u GOOFI_HOME -u ZDOTDIR PATH="$system" HOME="$home" SHELL=/bin/sh GOOFI_FROM="$from" sh "$(dirname "$0")/../install.sh"
+    env -u GOOFI_INSTALLER_MODE -u GOOFI_INSTALL -u GOOFI_HOME -u GOOFI_REMOVE_FILES -u ZDOTDIR PATH="$system" HOME="$home" SHELL=/bin/sh GOOFI_FROM="$from" "$@" sh "$(dirname "$0")/../install.sh"
 }
 # The directory that a new terminal of this home finds goofi in: Windows keeps the PATH of the
 # user in the registry, and a login shell reads the profile elsewhere.
@@ -56,17 +57,14 @@ left() {
         *) found ;;
     esac
 }
-# On Windows a new terminal reads the PATH of this user, which the installer reads too: the
-# gate's answers must not reach a goofi of the user's own.
-case "$(uname -s)" in
-    Darwin | Linux) ;;
-    *)
-        theirs=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { \$_ -and (Test-Path -LiteralPath (\$_ + '\\toolchain')) }" | tr -d '\r')
-        [ -z "$theirs" ] || { echo "dist: a goofi is on this user's PATH ($theirs): the gate does not run beside it" && exit 1; }
-        ;;
-esac
-# Row 1 and the directory, row 2 and the home, row 3: Install.
-printf '1\n%s\n2\n%s\n3\n' "$place" "$kept" | install
+# With no action named, the installer says how to name one and changes nothing. An action
+# that it does not offer stops it.
+if ! install > "$home/asked" || ! grep -q "GOOFI_INSTALLER_MODE=install " "$home/asked" || [ -e "$place" ] || [ -n "$(found)" ] || install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=update > /dev/null 2>&1; then
+    cat "$home/asked"
+    echo "dist: with no action the installer did not print its actions or changed something, or it ran an action that it does not offer"
+    exit 1
+fi
+install GOOFI_INSTALL="$place" GOOFI_HOME="$kept" GOOFI_INSTALLER_MODE=install
 dist=$(cd "$place" && pwd -P)
 if [ "$(found)" != "$dist" ] && [ "$(found)" != "$place" ]; then
     echo "dist: a new terminal does not find goofi in $dist, but in: $(found)"
@@ -187,7 +185,7 @@ fi
 # what a start makes, goofi makes again: in a home that the variable names it starts as the
 # first time, now with the decoys of the user's site-packages in place, and writes nothing
 # into the home of before.
-chmod -R u+w "$dist" && echo 0 > "$dist/version" && echo | install
+chmod -R u+w "$dist" && echo 0 > "$dist/version" && install GOOFI_INSTALLER_MODE=update
 other=$home/other && mkdir "$other" && cp -R "$kept/custom" "$other/custom" && touch "$home/held"
 if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$dist && goofi GOOFI_HOME="$other" GOOFI_BOOT_ONLY=1 goofi --headless > "$other/boot.log" 2>&1 < /dev/null) \
     || ! grep -q "Creating the Python" "$other/boot.log" || ! grep -q "node types:.*signal:DistPython" "$other/boot.log" || [ -n "$(find "$kept" -newer "$home/held")" ]; then
@@ -200,10 +198,10 @@ if [ -e "$home/decoy/ran" ]; then
     cat "$home/decoy/ran"
     exit 1
 fi
-# The installer removes goofi, at row 2 and the default after it: the program, its place on
+# The installer removes goofi: the program, its place on
 # PATH and what goofi made in the home of the install. The user's files there stay, and so does
 # the home that the variable named. goofi never made the default home.
-printf '2\n' | install
+install GOOFI_INSTALLER_MODE=uninstall
 if [ -e "$dist" ] || [ -n "$(left)" ] || [ -e "$kept/runtime" ] || [ ! -f "$kept/custom/PluginNumber.rs" ] || [ ! -d "$other/runtime" ] || [ -e "$home/.goofi" ] || ! cmp -s "$home/.profile" "$home/mine"; then
     echo "dist: the installer did not remove goofi, or removed or changed files of the user: on PATH '$(left)'"
     ls -A "$home" "$kept" "$other" "$home/programs"
