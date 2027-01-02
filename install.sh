@@ -170,8 +170,10 @@ edit() {
     [ -z "$line" ] || typed=$(whole "$line")
 }
 
-# The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
-# first directory on it that holds a goofi of this script (`find`). Windows keeps the PATH of a user in the registry:
+# The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say
+# where a new terminal finds a goofi of this script (`find`): the first of the directories on
+# that PATH that holds one, and a directory there can be one that the user removed by hand.
+# Windows keeps the PATH of a user in the registry:
 # PowerShell changes the value there as it is spelled, and a variable that it removes tells
 # the programs that run. Elsewhere it is one line in the files that a shell of this user reads
 # at its start: the profile, the files of bash and zsh that exist, and the file of zsh where
@@ -193,8 +195,8 @@ $held = @(([string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -sp
 if (-not $?) { exit 1 }
 $kept = @($held | Where-Object { $_ -ne $env:GOOFI_PATH_DIR })
 if ($env:GOOFI_PATH_DO -eq 'add') { $kept = @($env:GOOFI_PATH_DIR) + $kept }
-$goofi = $held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Where-Object { (Test-Path -LiteralPath ($_ + '\toolchain')) -and (Test-Path -LiteralPath ($_ + '\home')) } | Select-Object -First 1
-if ($env:GOOFI_PATH_DO -eq 'find') { if ($goofi) { $text = [Text.Encoding]::UTF8.GetBytes([string]$goofi); [Console]::OpenStandardOutput().Write($text, 0, $text.Length) } } elseif (($kept -join ';') -ne ($held -join ';')) { try { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') } catch { exit 1 } }
+$break = [string][char]10
+if ($env:GOOFI_PATH_DO -eq 'find') { $text = [Text.Encoding]::UTF8.GetBytes((@($held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }) -join $break)); [Console]::OpenStandardOutput().Write($text, 0, $text.Length) } elseif (($kept -join ';') -ne ($held -join ';')) { try { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') } catch { exit 1 } }
 POWERSHELL
             ) || {
                 case $1 in
@@ -203,14 +205,13 @@ POWERSHELL
                 esac
                 return 0
             }
-            [ "$1" != find ] || [ -z "$entry" ] || cygpath -u "$entry"
+            [ "$1" != find ] || say "$entry" | tr -d '\r' | while IFS= read -r dir; do [ -z "$dir" ] || cygpath -u "$dir"; done | first
             ;;
         *)
             if [ "$1" = find ]; then
-                # A line can name a directory that the user removed by hand.
-                LC_ALL=C sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | while IFS= read -r dir; do
-                    ! ours "$dir" || { say "$dir" && break; }
-                done
+                # Each line puts its directory before the PATH that is there: the last line
+                # is the first on the PATH.
+                LC_ALL=C sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | LC_ALL=C sed '1!G;h;$!d' | first
                 return
             fi
             line="case \":\$PATH:\" in *\":$root:\"*) ;; *) export PATH=\"$root:\$PATH\" ;; esac # goofi"
@@ -312,6 +313,24 @@ main() {
 # toolchain, as the program itself knows its own, and with the home that this script wrote.
 ours() { [ -d "$1/toolchain" ] && [ -f "$1/home" ]; }
 
+# The first of the directories on standard input that holds such a goofi.
+first() {
+    while IFS= read -r dir; do
+        ! ours "$dir" || { say "$dir" && break; }
+    done
+}
+
+# The name that the system has for a directory, through every link. For one that is not
+# there yet: the name of the part that is there, and the rest as it is spelled.
+real() {
+    at=$1 rest=''
+    until there=$(cd "$at" 2> /dev/null && pwd -P); do
+        case $at in */*) rest=/${at##*/}$rest at=${at%/*} ;; *) there=$at && break ;; esac
+        [ -n "$at" ] || at=/
+    done
+    say "${there%/}$rest"
+}
+
 # No goofi is installed: the settings of a new install, and the install.
 fresh() {
     [ -n "$new" ] || fail "could not read $from/version"
@@ -342,18 +361,16 @@ fresh() {
 
 # The two places are goofi's own and apart, or nothing is changed: an update replaces the
 # program directory and a removal takes both away. Neither is the root of a drive or holds the
-# user's own home, as the system names the two, and neither holds the other.
+# user's own home, and neither holds the other, all by the names of the system: a link can
+# spell one place apart from the place that holds it.
 apart() {
-    mine=$(cd "$HOME" 2> /dev/null && pwd -P) || mine=$user
+    mine=$(real "$user") program=$(real "$root") files=$(real "$home")
     for place in "$root" "$home"; do
-        held=$(cd "$place" 2> /dev/null && pwd -P) || held=$place
         case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
-        case $mine/ in "${held%/}/"*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
+        case $mine/ in "$(real "$place")/"*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
     done
-    case $home/ in "$root"/*) fail "the home of goofi is in its program directory: $home" ;; esac
-    case $root/ in "$home"/*) fail "the program directory is in the home of goofi: $root" ;; esac
-    # And by the names of the system where both are there: a link can spell the home apart.
-    ! { program=$(cd "$root" 2> /dev/null && pwd -P) && held=$(cd "$home" 2> /dev/null && pwd -P); } || case $held/ in "$program"/*) fail "the home of goofi is in its program directory: $home" ;; esac
+    case $files/ in "$program/"*) fail "the home of goofi is in its program directory: $home (a goofi that is installed reads its home in $root/home)" ;; esac
+    case $program/ in "$files/"*) fail "the program directory is in the home of goofi: $root" ;; esac
 }
 
 # A goofi is installed in `root`: an update where the release page has a newer version, and a
