@@ -370,13 +370,12 @@ fresh() {
 # the system: a link can spell one place apart from the place that holds it. A link that
 # cannot be followed can lead into the other place later, so a new install refuses it. The
 # home of an installed goofi can be behind one, on a disk that is away: nothing is there to
-# lose. That goofi reads its home in a file.
+# lose, and it counts as it is spelled. That goofi reads its home in a file.
 apart() {
     way=${old:+ (the file $root/home names the home of this goofi)}
-    link='is a link that cannot be followed: make its directory, or name a place with no such link'
     mine=$(real "$user") || mine=$user
-    program=$(real "$root") || fail "$program $link"
-    data=$(real "$home") || [ -n "$old" ] || fail "$data $link"
+    program=$(real "$root") || fail "$program is a link that cannot be followed: name a program directory with no such link"
+    data=$(real "$home") || { [ -n "$old" ] && data=$home; } || fail "$data is a link that cannot be followed: make its directory, or name a home with no such link"
     for place in "$root" "$home"; do
         case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
     done
