@@ -156,11 +156,9 @@ const INPUTS: &[&str] = &[
 ];
 
 /// Rebuild the served SPA when its sources are newer than the last build; a build that cannot be
-/// made current panics, because by here the caller has asked for an app.
+/// made current panics: every goofi holds the app, and `--headless` is a choice of a start.
 fn sync_frontend(frontend: &Path, started: SystemTime) {
-    if !frontend.join("src").is_dir() {
-        return;
-    }
+    assert!(frontend.join("src").is_dir(), "{} is not in this checkout: the app is compiled into every goofi", frontend.join("src").display());
 
     let mut newest_src: Option<SystemTime> = None;
     for input in INPUTS {

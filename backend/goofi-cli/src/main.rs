@@ -453,15 +453,6 @@ async fn run(
         0
     // An arm of this chain rather than an early `return`: only the tail of this function gives
     // the workspace mount back.
-    } else if !headless && SPA.is_empty() {
-        refused(
-            &mut screen,
-            "No app is compiled into this binary.\n\
-             The app is compiled in, so building it is not enough — build it, then rebuild goofi:\n  \
-             npm install && npm run build   (in frontend/)\n  \
-             cargo build\n\
-             Or serve the API alone: --headless.",
-        )
     } else if let Err(e) = {
         if let Some(patch) = &state.load {
             report(format!("Opening patch {}", patch.display()));

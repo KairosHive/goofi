@@ -76,7 +76,8 @@ under "Measured on 2027-01-01".
   (`~/.goofi`); the screen of an install takes another for each. The installer writes the
   home beside the program (`home`), and goofi reads it there unless `GOOFI_HOME` names one.
   The installer offers no headless install: the app is 2.4 MB of the program, and an archive
-  with no app would double the release files (owner, 2027-01-01). The program directory is on
+  with no app would double the release files (owner, 2027-01-01). No build makes a goofi
+  without the app; `--headless` is a choice of a start (owner, 2027-01-02). The program directory is on
   the PATH of new terminals: one
   line in the start files of sh, bash and zsh, and on Windows the PATH of the user in the
   registry. Every later door is a manifest
