@@ -17,7 +17,7 @@
 #   GOOFI_INSTALLER_MODE  the action to run with no question: install, update or uninstall.
 #                         One that the screen does not offer stops the script.
 #   GOOFI_INSTALL         the directory of the program of a new install, not
-#                         `~/.local/share/goofi`
+#                         `~/.local/share/goofi`, or of a goofi that is on no PATH
 #   GOOFI_HOME            the home of a new install, not `~/.goofi`: the variable of goofi
 #   GOOFI_REMOVE_FILES    yes: an uninstall removes the files of the user in the home too
 #   GOOFI_FROM            the URL of release files, not the latest release's
@@ -107,12 +107,13 @@ screen() {
             esac
         done
         say "$text"
-        fail "GOOFI_INSTALLER_MODE=$mode is no action here: the actions are$actions"
+        fail "GOOFI_INSTALLER_MODE='$mode' is no action here: the actions are$actions"
     fi
     if [ -z "$tui" ]; then
         say "$text" && say
-        say "  No terminal is here to ask at, so nothing is changed. Run the command again with an"
-        say "  action in GOOFI_INSTALLER_MODE and a setting in its variable, each before the sh:" && say
+        say "  No screen can be shown here, so nothing is changed. Run the command again"
+        say "  with an action in GOOFI_INSTALLER_MODE and a setting in its variable, each"
+        say "  before the sh:   ... | GOOFI_INSTALLER_MODE=<action> sh" && say
         for row in "$@"; do
             word=${row%%|*} rest=${row#*|}
             case $word in
@@ -123,7 +124,6 @@ screen() {
             esac
             printf '    %-32s %-18s  %s\n' "$word" "${rest%%|*}" "${rest#*|}"
         done
-        say && say "  curl -fsSL $from/install.sh | GOOFI_INSTALLER_MODE=<action> sh"
         exit 0
     fi
     at=1 number=0 grey=' '
@@ -171,7 +171,7 @@ edit() {
 }
 
 # The PATH of new terminals: put the program on it (`add`), take it off (`remove`), or say the
-# directory that an `add` put there (`find`). Windows keeps the PATH of a user in the registry:
+# first directory on it that holds a goofi of this script (`find`). Windows keeps the PATH of a user in the registry:
 # PowerShell changes the value there as it is spelled, and a variable that it removes tells
 # the programs that run. Elsewhere it is one line in the files that a shell of this user reads
 # at its start: the profile, the files of bash and zsh that exist, and the file of zsh where
@@ -193,7 +193,7 @@ $held = @(([string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -sp
 if (-not $?) { exit 1 }
 $kept = @($held | Where-Object { $_ -ne $env:GOOFI_PATH_DIR })
 if ($env:GOOFI_PATH_DO -eq 'add') { $kept = @($env:GOOFI_PATH_DIR) + $kept }
-$goofi = $held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Where-Object { Test-Path -LiteralPath ($_ + '\toolchain') } | Select-Object -First 1
+$goofi = $held | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Where-Object { (Test-Path -LiteralPath ($_ + '\toolchain')) -and (Test-Path -LiteralPath ($_ + '\home')) } | Select-Object -First 1
 if ($env:GOOFI_PATH_DO -eq 'find') { if ($goofi) { $text = [Text.Encoding]::UTF8.GetBytes([string]$goofi); [Console]::OpenStandardOutput().Write($text, 0, $text.Length) } } elseif (($kept -join ';') -ne ($held -join ';')) { try { $key.SetValue('Path', ($kept -join ';'), $kind); [Environment]::SetEnvironmentVariable('GOOFI_PATH_CHANGED', $null, 'User') } catch { exit 1 } }
 POWERSHELL
             ) || {
@@ -207,7 +207,10 @@ POWERSHELL
             ;;
         *)
             if [ "$1" = find ]; then
-                LC_ALL=C sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | head -n 1
+                # A line can name a directory that the user removed by hand.
+                LC_ALL=C sed -n 's/^case ":\$PATH:" in \*":\(.*\):"\*) ;; \*) export PATH=.* # goofi$/\1/p' "$HOME/.profile" 2> /dev/null | while IFS= read -r dir; do
+                    ! ours "$dir" || { say "$dir" && break; }
+                done
                 return
             fi
             line="case \":\$PATH:\" in *\":$root:\"*) ;; *) export PATH=\"$root:\$PATH\" ;; esac # goofi"
@@ -289,9 +292,9 @@ main() {
     # The goofi that is installed: the one that PATH finds, else the one that this script put
     # on the PATH of new terminals. With none, the place of a new install, which can hold a
     # goofi that is on no PATH. A user has one goofi: another place beside it is refused.
-    { found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && ours "$found"; } || { found=$(on_path find) && ours "$found"; } || found=''
+    { found=$(command -v goofi 2> /dev/null) && found=$(dirname "$found") && ours "$found"; } || found=$(on_path find)
     root=$(whole "${found:-${GOOFI_INSTALL:-$HOME/.local/share/goofi}}")
-    [ -z "$found" ] || [ -z "${GOOFI_INSTALL-}" ] || [ "$(whole "$GOOFI_INSTALL")" = "$root" ] || fail "goofi is installed in $root: GOOFI_INSTALL names another directory"
+    [ -z "$found" ] || [ -z "${GOOFI_INSTALL-}" ] || [ "$(whole "$GOOFI_INSTALL")" = "$root" ] || fail "goofi is installed in $root: leave GOOFI_INSTALL out, or uninstall that goofi first for another directory"
     from=${GOOFI_FROM:-https://github.com/KairosHive/goofi/releases/latest/download}
     new=$(curl -fsSL --max-time 20 "$from/version" 2> /dev/null) || new=
     if [ -n "$tui" ]; then
@@ -314,7 +317,7 @@ fresh() {
     [ -n "$new" ] || fail "could not read $from/version"
     home=$(whole "${GOOFI_HOME:-$HOME/.goofi}") old=''
     while :; do
-        screen "  Install goofi $new" install "GOOFI_INSTALL|Program directory|$(shown "$root")" "GOOFI_HOME|Home directory|$(shown "$home")" "install|Install|" "|Cancel|"
+        screen "  goofi is not installed" install "GOOFI_INSTALL|Program directory|$(shown "$root")" "GOOFI_HOME|Home directory|$(shown "$home")" "install|Install goofi $new|" "|Cancel|"
         case $chosen in
             GOOFI_INSTALL)
                 edit "$label" "$root"
@@ -349,6 +352,8 @@ apart() {
     done
     case $home/ in "$root"/*) fail "the home of goofi is in its program directory: $home" ;; esac
     case $root/ in "$home"/*) fail "the program directory is in the home of goofi: $root" ;; esac
+    # And by the names of the system where both are there: a link can spell the home apart.
+    ! { program=$(cd "$root" 2> /dev/null && pwd -P) && held=$(cd "$home" 2> /dev/null && pwd -P); } || case $held/ in "$program"/*) fail "the home of goofi is in its program directory: $home" ;; esac
 }
 
 # A goofi is installed in `root`: an update where the release page has a newer version, and a
@@ -364,7 +369,7 @@ installed() {
     all=${GOOFI_REMOVE_FILES:-no}
     case $all in yes | no) ;; *) fail "GOOFI_REMOVE_FILES is yes or no, not '$all'" ;; esac
     while :; do
-        files="GOOFI_REMOVE_FILES|An uninstall removes my nodes, recordings and settings too|$all"
+        files="GOOFI_REMOVE_FILES|Also remove my nodes, recordings, settings|$all"
         [ -d "$home" ] || files="-$files: the home holds none"
         screen "  goofi $old is installed
     $dim$dot the program   $(shown "$root")$off
@@ -391,7 +396,7 @@ install() {
     # Nothing that this installer did not make is replaced. The directory is written into a
     # shell's file and into PATH.
     case $root in *[\"\`\$\\\;]* | /*:*) fail "write the directory with no quote, dollar, semicolon, colon or backslash (on Windows, with /): $root" ;; esac
-    [ -n "$old" ] || [ ! -e "$root" ] || fail "$root exists and is not a goofi: name another directory"
+    [ -n "$old" ] || [ ! -e "$root" ] || fail "$root exists and this installer did not make it: remove it, or name another directory"
     [ ! -e "$root.new" ] && [ ! -e "$root.old" ] || fail "$root.new or $root.old exists: remove it, or name another directory"
 
     # Unpacked beside its place and moved there whole: a download that fails changes nothing.

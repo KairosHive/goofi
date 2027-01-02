@@ -33,7 +33,7 @@ printf 'export MINE="\351"\n\n\n' > "$home/.profile" && cp "$home/.profile" "$ho
 # The home goes at the end, and the goofi of the gate before it, where a new terminal still
 # finds it: on Windows the PATH of the user names it. The distribution is read-only during the
 # starts, and a removal needs it writable: an early end gives that back.
-trap '[ -z "$(found)" ] || { chmod -R u+w "$place"; install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=uninstall > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
+trap '[ -z "$(found)" ] || { chmod -R u+w "$place"; install GOOFI_INSTALLER_MODE=uninstall > /dev/null 2>&1 || :; }; rm -rf "$home"' EXIT
 
 # The installer, in the home of the gate and on a PATH with no goofi of this machine, with the
 # variables that a call gives and no other of its own. The first install names the places. A
@@ -58,13 +58,18 @@ left() {
     esac
 }
 # With no action named, the installer says how to name one and changes nothing. An action
-# that it does not offer stops it.
-if ! install > "$home/asked" || ! grep -q "GOOFI_INSTALLER_MODE=install " "$home/asked" || [ -e "$home/.local" ] || [ -n "$(found)" ] || install GOOFI_INSTALL="$place" GOOFI_INSTALLER_MODE=update > /dev/null 2>&1; then
+# that it does not offer stops it, and so does a second place beside the goofi that is there.
+if ! install > "$home/asked" || ! grep -q "GOOFI_INSTALLER_MODE=install " "$home/asked" || [ -e "$home/.local" ] || [ -n "$(found)" ] || install GOOFI_INSTALLER_MODE=update > "$home/asked" 2>&1 || ! grep -q "is no action here" "$home/asked"; then
     cat "$home/asked"
     echo "dist: with no action the installer did not print its actions or changed something, or it ran an action that it does not offer"
     exit 1
 fi
 install GOOFI_INSTALL="$place" GOOFI_HOME="$kept" GOOFI_INSTALLER_MODE=install
+if install GOOFI_INSTALL="$home/second" GOOFI_INSTALLER_MODE=install > "$home/asked" 2>&1 || ! grep -q "leave GOOFI_INSTALL out" "$home/asked" || [ -e "$home/second" ]; then
+    cat "$home/asked"
+    echo "dist: the installer made a second goofi beside the one in $place"
+    exit 1
+fi
 dist=$(cd "$place" && pwd -P)
 if [ "$(found)" != "$dist" ] && [ "$(found)" != "$place" ]; then
     echo "dist: a new terminal does not find goofi in $dist, but in: $(found)"

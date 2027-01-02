@@ -77,8 +77,11 @@ under "Measured on 2027-01-01".
   gets the rows printed with their variables and nothing changed, and runs an action by
   `GOOFI_INSTALLER_MODE`, with `GOOFI_INSTALL`, `GOOFI_HOME` and `GOOFI_REMOVE_FILES` for the
   settings (owner, 2027-01-02). So a job names its action too. The two places are settings of
-  a new install alone: a user has one goofi, which the installer knows by the `home` file
-  that it wrote, and it replaces and removes no other directory.
+  a new install: a user has one goofi, which the installer knows by its toolchain and the
+  `home` file that it wrote, and it replaces and removes no other directory. With a goofi
+  found, on PATH or by the record of a new terminal's PATH, another directory in
+  `GOOFI_INSTALL` stops the script; with none found the variable also names a goofi that is
+  on no PATH.
   goofi is in two places, the program directory (`~/.local/share/goofi`) and its home
   (`~/.goofi`); an install takes another for each. The installer writes the
   home beside the program (`home`), and goofi reads it there unless `GOOFI_HOME` names one.

@@ -86,7 +86,8 @@ no terminal, as for an agent or a job, the same command prints the same rows wit
 variable of each, changes nothing, and ends. The command then runs an action with its name in
 `GOOFI_INSTALLER_MODE` (`install`, `update` or `uninstall`), and a setting in its own
 variable: for a new install `GOOFI_INSTALL` for the directory of the program and `GOOFI_HOME`
-for the home, and `GOOFI_REMOVE_FILES=yes` to remove your files too with an uninstall. An action that the
+for the home (`GOOFI_INSTALL` also names a goofi that is on no PATH), and
+`GOOFI_REMOVE_FILES=yes` to remove your files too with an uninstall. An action that the
 screen does not offer stops the script.
 
 ```sh
