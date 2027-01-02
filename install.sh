@@ -205,7 +205,7 @@ POWERSHELL
                 esac
                 return 0
             }
-            [ "$1" != find ] || say "$entry" | tr -d '\r' | while IFS= read -r dir; do [ -z "$dir" ] || cygpath -u "$dir"; done | first
+            [ "$1" != find ] || say "$entry" | tr -d '\r' | while IFS= read -r dir; do [ -z "$dir" ] || cygpath -u -- "$dir"; done | first
             ;;
         *)
             if [ "$1" = find ]; then
@@ -321,12 +321,17 @@ first() {
 }
 
 # The name that the system has for a directory, through every link. For one that is not
-# there yet: the name of the part that is there, and the rest as it is spelled.
+# there yet: the name of the part that is there, and the rest as it is spelled. A link in it
+# that leads to no directory can lead anywhere later: it is the answer, and a failure.
 real() {
     at=$1 rest=''
     until there=$(cd "$at" 2> /dev/null && pwd -P); do
-        case $at in */*) rest=/${at##*/}$rest at=${at%/*} ;; *) there=$at && break ;; esac
-        [ -n "$at" ] || at=/
+        [ ! -L "$at" ] || { say "$at" && return 1; }
+        case $at in
+            */?*) rest=/${at##*/}$rest at=${at%/*} ;;
+            *) there=${at%/} && break ;;
+        esac
+        case $at in '' | [A-Za-z]:) at=$at/ ;; esac
     done
     say "${there%/}$rest"
 }
@@ -361,16 +366,21 @@ fresh() {
 
 # The two places are goofi's own and apart, or nothing is changed: an update replaces the
 # program directory and a removal takes both away. Neither is the root of a drive or holds the
-# user's own home, and neither holds the other, all by the names of the system: a link can
-# spell one place apart from the place that holds it.
+# user's own home, and neither holds the other, by the names of the system: a link can spell
+# one place apart from the place that holds it. An installed goofi reads its home in a file.
 apart() {
-    mine=$(real "$user") program=$(real "$root") files=$(real "$home")
+    way=${old:+ (the file $root/home names the home of this goofi)}
+    mine=$(real "$user") || mine=$user
+    program=$(real "$root") || fail "$program is a link to no directory: name the program directory itself"
+    data=$(real "$home") || fail "$data is a link to no directory: name the home itself$way"
     for place in "$root" "$home"; do
         case $place in [A-Za-z]:/) fail "$place is a whole drive, not a directory of goofi's own" ;; esac
-        case $mine/ in "$(real "$place")/"*) fail "$place holds your own home: it is not a directory of goofi's own" ;; esac
     done
-    case $files/ in "$program/"*) fail "the home of goofi is in its program directory: $home (a goofi that is installed reads its home in $root/home)" ;; esac
-    case $program/ in "$files/"*) fail "the program directory is in the home of goofi: $root" ;; esac
+    for held in "$program" "$data"; do
+        case $mine/ in "$held/"*) fail "$held holds your own home: it is not a directory of goofi's own" ;; esac
+    done
+    case $data/ in "$program/"*) fail "the home of goofi is in its program directory: $home$way" ;; esac
+    case $program/ in "$data/"*) fail "the program directory is in the home of goofi: $root$way" ;; esac
 }
 
 # A goofi is installed in `root`: an update where the release page has a newer version, and a
